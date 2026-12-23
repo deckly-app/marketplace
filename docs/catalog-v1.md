@@ -74,7 +74,8 @@ send queries or installed plugin IDs anywhere.
   and a target appears once in a release.
 - `sessions` is required for Linux targets (`x11`, `wayland` or both) and
   absent for others.
-- Versions are stable: no pre-release or build part.
+- `version`, `deckly.min` and `deckly.below` are stable versions: no
+  pre-release or build part.
 
 The details document has `id`, `version`, `description`, `changelog`,
 `access` (`what` and `why`), `paid_services`, `support_url`, `screenshots`

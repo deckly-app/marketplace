@@ -47,6 +47,9 @@ pub fn is_release_file(url: &str, repository: &str, version: &Version) -> bool {
 pub fn changes(published: &[Listing], records: &[Listing]) -> Vec<String> {
     let mut problems = Vec::new();
     for old in published {
+        if problems.len() >= crate::MAX_PROBLEMS {
+            break;
+        }
         let id = &old.id;
         let Some(new) = records.iter().find(|l| l.id == *id) else {
             problems.push(format!("{id} is published but has no record"));
@@ -59,6 +62,9 @@ pub fn changes(published: &[Listing], records: &[Listing]) -> Vec<String> {
             problems.push(format!("{id} is published from another repository"));
         }
         for old in &old.releases {
+            if problems.len() >= crate::MAX_PROBLEMS {
+                break;
+            }
             let version = &old.version;
             match new.releases.iter().find(|r| r.version == *version) {
                 None => problems.push(format!("{id} {version} is published but has no record")),
@@ -75,6 +81,7 @@ pub fn changes(published: &[Listing], records: &[Listing]) -> Vec<String> {
             }
         }
     }
+    problems.truncate(crate::MAX_PROBLEMS);
     problems
 }
 

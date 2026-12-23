@@ -169,6 +169,54 @@ fn the_newest_release_is_found_in_any_order() {
 }
 
 #[test]
+fn oversized_versions_are_not_echoed_in_catalog_errors() {
+    let mut value = index();
+    value["listings"][2]["releases"][0]["version"] = format!("0.0.2+{}", "x".repeat(1024)).into();
+    let error = parse(&value).unwrap_err();
+    assert!(error.contains("not a stable version") && error.len() < 512);
+}
+
+#[test]
+fn the_client_stops_decoding_at_the_list_limit() {
+    let mut value = index();
+    let mut tags = vec![json!("tag"); 10];
+    tags.push(Value::Null);
+    value["listings"][2]["releases"][0]["tags"] = tags.into();
+    let error = parse(&value).unwrap_err();
+    assert!(error.contains("more than 10 tags"), "{error}");
+}
+
+#[test]
+fn over_limit_lists_are_rejected_before_their_contents() {
+    let mut catalog = parse(&index()).unwrap();
+    let listing = &mut catalog.listings[2];
+    let release = &mut listing.releases[0];
+    release.tags = vec![String::new(); 11];
+    assert_eq!(release.problems(&listing.id), ["more than 10 tags"]);
+}
+
+#[test]
+fn client_requires_stable_deckly_bounds_and_excludes_the_upper_version() {
+    let mut value = index();
+    let range = |min: &str, below: &str| json!({"min": min, "below": below});
+    value["listings"][2]["releases"][0]["deckly"] = range("0.0.4", "0.0.6");
+    let catalog = parse(&value).unwrap();
+    let found = catalog.search("sky", &host());
+    assert_eq!(found[0].release.version.to_string(), "0.0.1");
+
+    for version in ["0.0.6+build", "0.0.6-rc"] {
+        for invalid in [range("0.0.4", version), range(version, "0.0.9")] {
+            value["listings"][2]["releases"][0]["deckly"] = invalid;
+            assert!(parse(&value).is_err(), "{version}");
+            // The public selector can also be given a release directly.
+            let release: deckly_catalog::Release =
+                serde_json::from_value(value["listings"][2]["releases"][0].clone()).unwrap();
+            assert!(release.package_for(&host()).is_none(), "{version}");
+        }
+    }
+}
+
+#[test]
 fn a_malformed_catalog_is_refused_as_a_whole() {
     fn release(c: &mut Value) -> &mut Value {
         &mut c["listings"][2]["releases"][0]

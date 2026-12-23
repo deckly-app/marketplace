@@ -1,7 +1,7 @@
 //! The registry's files as maintainers review them. Unknown fields are
 //! errors here: a misspelled restriction must not vanish.
 
-use deckly_catalog as catalog;
+use deckly_catalog::{self as catalog, limits};
 use semver::Version;
 use serde::Deserialize;
 
@@ -43,15 +43,21 @@ pub struct Release {
     pub summary: String,
     pub description: String,
     pub license: String,
+    #[serde(deserialize_with = "limits::categories")]
     pub categories: Vec<String>,
+    #[serde(deserialize_with = "limits::tags")]
     pub tags: Vec<String>,
+    #[serde(deserialize_with = "limits::actions")]
     pub actions: Vec<Action>,
     pub deckly: DecklyRange,
     pub protocol: u32,
     pub source: Source,
+    #[serde(deserialize_with = "limits::packages")]
     pub packages: Vec<Package>,
     pub changelog: String,
+    #[serde(deserialize_with = "limits::access")]
     pub access: Vec<Access>,
+    #[serde(deserialize_with = "limits::paid_services")]
     pub paid_services: Vec<String>,
     pub support_url: String,
     pub media: Media,
@@ -84,6 +90,7 @@ pub struct Package {
     pub url: String,
     pub bytes: u64,
     pub sha256: String,
+    #[serde(deserialize_with = "limits::targets")]
     pub targets: Vec<Target>,
 }
 
@@ -91,7 +98,7 @@ pub struct Package {
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub target: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "limits::sessions")]
     pub sessions: Vec<catalog::Session>,
 }
 
@@ -106,7 +113,7 @@ pub struct Access {
 #[serde(deny_unknown_fields)]
 pub struct Media {
     pub icon: Image,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "limits::screenshots")]
     pub screenshots: Vec<Image>,
     pub banner: Option<Image>,
 }

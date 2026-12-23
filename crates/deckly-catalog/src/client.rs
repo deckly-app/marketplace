@@ -26,8 +26,8 @@ impl<F: FnMut(&str, u64) -> Result<Vec<u8>, String>> Client<F> {
         let asset = &offer.release.details;
         let path = asset.details_path();
         let bytes = self.approved(&path, asset.bytes, &asset.sha256)?;
-        let details: Details =
-            serde_json::from_slice(&bytes).map_err(|e| format!("{path} is not valid: {e}"))?;
+        let details: Details = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{path} is not valid: {:.200}", e.to_string()))?;
         if let Some(problem) = details.problems().first() {
             return Err(format!("{path} is not valid: {problem}"));
         }

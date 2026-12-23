@@ -16,8 +16,8 @@ Records and commands: [registry.md](registry.md).
 
 ## T11: checking a submission
 
-- `deckly_registry::load` returns all problems with their files, for the
-  report. Its records are the submission's input.
+- `deckly_registry::load` returns up to 100 problems with their files, for
+  the report. Its records are the submission's input.
 - Not checked yet: that the package, commit, publisher and license exist and
   match; the archive and its manifest; provenance; dependencies.
 - Images: size, hash and the dimensions in the PNG header are checked. The

@@ -3,17 +3,18 @@
 
 use crate::limits::*;
 use crate::select::arch_and_os;
-use crate::{Catalog, Details, Image, Listing, Release};
+use crate::{Catalog, DecklyRange, Details, Image, Listing, Release};
+use semver::Version;
 use std::collections::BTreeSet;
 use std::fmt::Display;
 
-/// Collects problems, so an author sees all of them at once.
+/// Collects a bounded report for one record.
 #[derive(Default)]
 struct Problems(Vec<String>);
 
 impl Problems {
     fn check(&mut self, ok: bool, problem: impl FnOnce() -> String) {
-        if !ok {
+        if !ok && self.0.len() < 100 {
             self.0.push(problem());
         }
     }
@@ -50,6 +51,10 @@ impl Problems {
     }
 
     fn unique<T: Ord + Display>(&mut self, what: &str, items: impl IntoIterator<Item = T>) {
+        // Only index values that have passed their size and format checks.
+        if !self.0.is_empty() {
+            return;
+        }
         let mut seen = BTreeSet::new();
         for item in items {
             let text = item.to_string();
@@ -115,19 +120,49 @@ pub fn valid_id(id: &str) -> bool {
         && !id.contains("..")
 }
 
+/// Stable versions contain only three u64 components, at most 62 bytes.
+pub fn stable_version(version: &Version) -> bool {
+    version.pre.is_empty() && version.build.is_empty()
+}
+
+impl DecklyRange {
+    pub(crate) fn problem(&self) -> Option<&'static str> {
+        if !stable_version(&self.min) {
+            return Some("deckly.min is not a stable version");
+        }
+        let below = self.below.as_ref()?;
+        if !stable_version(below) {
+            return Some("deckly.below is not a stable version");
+        }
+        (below <= &self.min).then_some("no Deckly version fits: `below` is not above `min`")
+    }
+}
+
 impl Release {
     /// What is wrong with this release of the plugin `id`.
     pub fn problems(&self, id: &str) -> Vec<String> {
         let mut p = Problems::default();
-        let version = &self.version;
-        p.check(version.pre.is_empty() && version.build.is_empty(), || {
-            format!("{} is not a stable version", shorten(&version.to_string()))
+        p.check(stable_version(&self.version), || {
+            "release version is not a stable version".into()
         });
+        if let Some(problem) = self.deckly.problem() {
+            p.0.push(problem.into());
+        }
+        p.some("categories", self.categories.len(), MAX_CATEGORIES);
+        p.count("tags", self.tags.len(), MAX_TAGS);
+        p.some("actions", self.actions.len(), MAX_ACTIONS);
+        p.some("packages", self.packages.len(), MAX_PACKAGES);
+        if !p.0.is_empty() {
+            return p.0;
+        }
+        let targets = || self.packages.iter().flat_map(|p| &p.targets);
+        p.count("targets", targets().count(), MAX_TARGETS);
+        if !p.0.is_empty() {
+            return p.0;
+        }
         p.line("the name", &self.name, MAX_NAME_CHARS);
         p.line("the summary", &self.summary, MAX_SUMMARY_CHARS);
         p.line("the license", &self.license, MAX_NAME_CHARS);
-        p.some("categories", self.categories.len(), MAX_CATEGORIES);
-        p.count("tags", self.tags.len(), MAX_TAGS);
         for category in &self.categories {
             p.line("a category", category, MAX_NAME_CHARS);
         }
@@ -140,7 +175,6 @@ impl Release {
         );
         p.unique("tag ", self.tags.iter().map(|t| format!("{t:?}")));
 
-        p.some("actions", self.actions.len(), MAX_ACTIONS);
         for action in &self.actions {
             let own = action
                 .id
@@ -154,10 +188,6 @@ impl Release {
         }
         p.unique("action ", self.actions.iter().map(|a| &a.id));
 
-        let range = &self.deckly;
-        p.check(range.below.as_ref().is_none_or(|v| *v > range.min), || {
-            "no Deckly version fits: `below` is not above `min`".into()
-        });
         p.check(self.protocol > 0, || "protocol 0 does not exist".into());
 
         p.https("the repository", &self.source.repository);
@@ -167,7 +197,6 @@ impl Release {
             || "the source revision is not a full commit hash".into(),
         );
 
-        p.some("packages", self.packages.len(), MAX_PACKAGES);
         for package in &self.packages {
             p.https("the package", &package.url);
             p.sha256("a package", &package.sha256);
@@ -178,14 +207,13 @@ impl Release {
                 "a package has no targets".into()
             });
         }
-        let targets = || self.packages.iter().flat_map(|p| &p.targets);
-        p.count("targets", targets().count(), MAX_TARGETS);
         for target in targets() {
+            p.count("sessions", target.sessions.len(), MAX_SESSIONS);
             let triple = &target.target;
             let known = triple.len() <= MAX_SHORT_TEXT_BYTES
                 && triple.bytes().all(|b| b.is_ascii_graphic());
-            let Some((_, os)) = arch_and_os(triple).filter(|_| known) else {
-                p.0.push(format!("unknown target {:?}", shorten(triple)));
+            let Some((_, os)) = known.then(|| arch_and_os(triple)).flatten() else {
+                p.check(false, || format!("unknown target {:?}", shorten(triple)));
                 continue;
             };
             if os == "linux" {
@@ -215,19 +243,26 @@ impl Details {
     /// What is wrong with this document.
     pub fn problems(&self) -> Vec<String> {
         let mut p = Problems::default();
+        p.check(valid_id(&self.id), || "bad plugin ID".into());
+        p.check(stable_version(&self.version), || {
+            "release version is not a stable version".into()
+        });
+        p.count("access declarations", self.access.len(), MAX_ACCESS);
+        p.count("paid services", self.paid_services.len(), MAX_PAID_SERVICES);
+        p.count("screenshots", self.screenshots.len(), MAX_SCREENSHOTS);
+        if !p.0.is_empty() {
+            return p.0;
+        }
         p.text("the description", &self.description);
         p.text("the changelog", &self.changelog);
-        p.count("access declarations", self.access.len(), MAX_ACCESS);
         for access in &self.access {
             p.line("declared access", &access.what, MAX_ACCESS_CHARS);
             p.line("the reason for access", &access.why, MAX_ACCESS_CHARS);
         }
-        p.count("paid services", self.paid_services.len(), MAX_PAID_SERVICES);
         for service in &self.paid_services {
             p.line("a paid service", service, MAX_NAME_CHARS);
         }
         p.https("the support address", &self.support_url);
-        p.count("screenshots", self.screenshots.len(), MAX_SCREENSHOTS);
         for image in &self.screenshots {
             p.image("a screenshot", image, MAX_SCREENSHOT_BYTES);
         }
@@ -251,23 +286,29 @@ impl Listing {
         p.line("the publisher name", &self.publisher.name, MAX_NAME_CHARS);
         p.https("the repository", &self.repository);
         p.count("releases", self.releases.len(), MAX_RELEASES);
-        p.unique("version ", self.releases.iter().map(|r| &r.version));
+        if p.0.is_empty() {
+            p.check(
+                self.releases.iter().all(|r| stable_version(&r.version)),
+                || "release version is not a stable version".into(),
+            );
+            p.unique("version ", self.releases.iter().map(|r| &r.version));
+        }
         p.0
     }
 }
 
 impl Catalog {
     pub(crate) fn check(&self) -> Result<(), String> {
-        let mut p = Problems::default();
-        p.count("listings", self.listings.len(), MAX_LISTINGS);
-        let ids = self.listings.iter().map(|l| l.id.to_ascii_lowercase());
-        p.unique("plugin ", ids);
-        if let Some(problem) = p.0.first() {
-            return Err(problem.clone());
+        if self.listings.len() > MAX_LISTINGS {
+            return Err(format!("more than {MAX_LISTINGS} listings"));
         }
+        let mut ids = BTreeSet::new();
         for listing in &self.listings {
             if let Some(problem) = listing.problems().first() {
                 return Err(format!("{}: {problem}", shorten(&listing.id)));
+            }
+            if !ids.insert(listing.id.to_ascii_lowercase()) {
+                return Err(format!("plugin {} is listed twice", listing.id));
             }
             for release in &listing.releases {
                 if let Some(problem) = release.problems(&listing.id).first() {

@@ -274,6 +274,133 @@ fn links_are_not_followed() {
     refuses(&registry, "com.example.sky/media", "is not a folder");
 }
 
+#[cfg(unix)]
+#[test]
+fn rejected_directories_hide_their_children() {
+    for folder in [
+        "plugins/com.example.sky",
+        "plugins/com.example.sky/media",
+        "plugins/com.example.sky/releases",
+        "plugins",
+        "",
+    ] {
+        let registry = Registry::fixture();
+        // Each read through the link would produce a child-specific error.
+        let child = if folder.ends_with("media") {
+            registry.plugin(SKY).join("media/icon.png")
+        } else if folder.ends_with("releases") {
+            registry.release(SKY, "0.0.1")
+        } else {
+            registry.plugin(SKY).join("plugin.json")
+        };
+        fs::write(child, b"not a record or image").unwrap();
+        let dir = registry.root().join(folder);
+        let target = registry.out("moved");
+        fs::rename(&dir, &target).unwrap();
+        std::os::unix::fs::symlink(&target, dir.components().as_path()).unwrap();
+
+        let errors = deckly_registry::load(&registry.root().join("")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{folder}: {errors:?}");
+        assert!(errors[0].contains("is not a folder"), "{errors:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn copying_rechecks_media_directories() {
+    let registry = Registry::fixture();
+    let snapshot = deckly_registry::load(&registry.root()).unwrap();
+    let media = registry.plugin(SKY).join("media");
+    let target = registry.out("moved");
+    fs::rename(&media, &target).unwrap();
+    std::os::unix::fs::symlink(target, media).unwrap();
+    let error = deckly_registry::write(&snapshot, &registry.out("out")).unwrap_err();
+    assert!(error.contains("is not a folder"), "{error}");
+}
+
+#[test]
+fn an_oversized_plugin_id_stops_before_releases_and_identity_claims() {
+    let registry = Registry::fixture();
+    edit(&registry.plugin(DICE).join("plugin.json"), |p| {
+        p["id"] = "x".repeat(1024).into();
+        p["publisher"]["id"] = "example-sky-labs".into();
+    });
+    fs::write(registry.release(DICE, "0.0.9"), "{").unwrap();
+    let errors = deckly_registry::load(&registry.root()).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("bad plugin ID") && errors[0].len() < 512);
+}
+
+#[test]
+fn invalid_releases_do_not_claim_packages_or_check_images() {
+    fn check(change: impl FnOnce(&mut Value), problem: &str) {
+        let registry = Registry::fixture();
+        // A later valid release uses the same package hash.
+        edit(&registry.release(SKY, "0.0.2"), |r| {
+            r["packages"][0]["sha256"] = "a".repeat(64).into();
+        });
+        edit(&registry.release(SKY, "0.0.1"), |r| {
+            r["packages"][0]["sha256"] = "a".repeat(64).into();
+            r["media"]["icon"]["file"] = "missing.png".into();
+            change(r);
+        });
+        let errors = deckly_registry::load(&registry.root()).unwrap_err();
+        assert_eq!(errors.len(), 1, "{problem}");
+        assert!(errors[0].contains(problem) && errors[0].len() < 512);
+    }
+    check(
+        |r| r["version"] = format!("0.0.1+{}", "x".repeat(1024)).into(),
+        "not a stable version",
+    );
+    check(
+        |r| r["packages"] = vec![r["packages"][0].clone(); 17].into(),
+        "more than 16 packages",
+    );
+    check(|r| r["id"] = "x".repeat(1024).into(), "bad plugin ID");
+}
+
+#[test]
+fn the_registry_stops_decoding_at_the_list_limit() {
+    refuses_release(
+        |r| {
+            let mut images = vec![r["media"]["icon"].clone(); 5];
+            images.push(Value::Null);
+            r["media"]["screenshots"] = images.into();
+        },
+        "more than 5 screenshots",
+    );
+}
+
+#[test]
+fn malformed_records_have_a_bounded_report() {
+    let registry = Registry::fixture();
+    for i in 0..105 {
+        fs::write(
+            registry.release(SKY, &format!("1.0.{i}")),
+            format!(r#"{{"{}":0}}"#, "x".repeat(2048)),
+        )
+        .unwrap();
+    }
+    let errors = deckly_registry::load(&registry.root()).unwrap_err();
+    assert_eq!(errors.len(), 100);
+    assert!(errors.iter().all(|e| e.len() <= 1024));
+}
+
+#[test]
+fn registry_requires_stable_deckly_bounds() {
+    for bound in ["below", "min"] {
+        for version in ["0.0.6+build", "0.0.6-beta"] {
+            refuses_release(
+                |r| {
+                    r["deckly"] = json!({"min":"0.0.4", "below":"0.0.9"});
+                    r["deckly"][bound] = version.into();
+                },
+                "not a stable version",
+            );
+        }
+    }
+}
+
 #[test]
 fn a_record_must_be_where_its_identity_says() {
     refuses_release(|r| r["version"] = "0.0.4".into(), "belongs in 0.0.4.json");
@@ -406,7 +533,7 @@ fn two_versions_cannot_share_a_package() {
 }
 
 #[test]
-fn every_problem_is_reported_at_once() {
+fn independent_problems_are_reported_together() {
     let registry = Registry::fixture();
     edit(&registry.release(SKY, "0.0.1"), |r| {
         r["name"] = "".into();

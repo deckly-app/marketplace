@@ -26,7 +26,9 @@ pub struct Offer<'a> {
 impl Host {
     fn deckly_fits(&self, release: &Release) -> bool {
         let range = &release.deckly;
-        self.deckly >= range.min && range.below.as_ref().is_none_or(|v| self.deckly < *v)
+        range.problem().is_none()
+            && self.deckly >= range.min
+            && range.below.as_ref().is_none_or(|v| self.deckly < *v)
     }
 }
 

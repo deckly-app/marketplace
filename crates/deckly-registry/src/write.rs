@@ -1,6 +1,6 @@
 //! Writing a generated catalog.
 
-use crate::{Snapshot, image};
+use crate::{Snapshot, image, read};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -40,7 +40,12 @@ fn fill(snapshot: &Snapshot, dir: &Path) -> Result<(), String> {
         save(name, bytes)?;
     }
     for (name, (media, image)) in &snapshot.images {
-        // Checked again: the file may have changed since it was read.
+        // Recheck from the registry root down: any part of
+        // <root>/plugins/<id>/media could have been replaced since load.
+        let folders: Vec<_> = media.ancestors().take(4).collect();
+        for folder in folders.into_iter().rev() {
+            read::folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        }
         save(name, &image::read(media, image)?)?;
     }
     Ok(())

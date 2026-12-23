@@ -8,7 +8,9 @@ plugins/<plugin id>/media/<name>.png         approved images
 
 `fixtures/registry` has complete examples. Unknown fields and files are
 errors, so that a misspelled restriction does not vanish. A record is at most
-256 KiB, and links are not followed.
+256 KiB. Use a fixed checkout while validating or generating. The registry
+root and the folders and files read inside it must not be symbolic links.
+These path checks do not protect against concurrent changes.
 
 **plugin.json** has `id`, `badge`, `publisher` (`id`, `name`) and
 `repository`.
@@ -28,7 +30,9 @@ registry's branch protection and the approval work in T12.
 
 ## Commands
 
-`deckly-registry validate <registry>` prints every problem with its file.
+`deckly-registry validate <registry>` reports up to 100 problems with their
+files (up to 1,024 bytes each). A rejected folder is not entered. Invalid
+records can skip dependent checks; fix the reported problems and run again.
 
 `deckly-registry generate <registry> <new-folder> [--previous <catalog.json>]`
 does the same checks, then writes the catalog. The folder is complete or does

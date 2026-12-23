@@ -8,7 +8,7 @@ mod client;
 pub mod limits;
 mod select;
 
-pub use check::valid_id;
+pub use check::{stable_version, valid_id};
 pub use client::Client;
 pub use select::{Host, Offer};
 
@@ -25,6 +25,7 @@ pub const CATALOG_FILE: &str = "catalog.json";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
     pub format: u32,
+    #[serde(deserialize_with = "limits::listings")]
     pub listings: Vec<Listing>,
 }
 
@@ -35,6 +36,7 @@ pub struct Listing {
     pub publisher: Publisher,
     pub badge: Badge,
     pub repository: String,
+    #[serde(deserialize_with = "limits::releases")]
     pub releases: Vec<Release>,
 }
 
@@ -60,13 +62,17 @@ pub struct Release {
     pub name: String,
     pub summary: String,
     pub license: String,
+    #[serde(deserialize_with = "limits::categories")]
     pub categories: Vec<String>,
+    #[serde(deserialize_with = "limits::tags")]
     pub tags: Vec<String>,
+    #[serde(deserialize_with = "limits::actions")]
     pub actions: Vec<Action>,
     pub deckly: DecklyRange,
     /// The plugin protocol number the release needs.
     pub protocol: u32,
     pub source: Source,
+    #[serde(deserialize_with = "limits::packages")]
     pub packages: Vec<Package>,
     pub icon: Image,
     pub details: Asset,
@@ -101,6 +107,7 @@ pub struct Package {
     pub url: String,
     pub bytes: u64,
     pub sha256: String,
+    #[serde(deserialize_with = "limits::targets")]
     pub targets: Vec<Target>,
 }
 
@@ -110,6 +117,7 @@ pub struct Target {
     pub target: String,
     /// The desktop sessions it works in. Linux only, and required there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "limits::sessions")]
     pub sessions: Vec<Session>,
 }
 
@@ -143,9 +151,12 @@ pub struct Details {
     pub version: Version,
     pub description: String,
     pub changelog: String,
+    #[serde(deserialize_with = "limits::access")]
     pub access: Vec<Access>,
+    #[serde(deserialize_with = "limits::paid_services")]
     pub paid_services: Vec<String>,
     pub support_url: String,
+    #[serde(deserialize_with = "limits::screenshots")]
     pub screenshots: Vec<Image>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banner: Option<Image>,
@@ -183,7 +194,7 @@ pub fn sha256(bytes: &[u8]) -> String {
 impl Catalog {
     /// Reads and checks an index. Unknown fields are ignored.
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let fail = |e: String| format!("the catalog is not valid: {e}");
+        let fail = |e: String| format!("the catalog is not valid: {e:.200}");
         if bytes.len() as u64 > limits::MAX_CATALOG_BYTES {
             return Err(fail("it is too large".into()));
         }

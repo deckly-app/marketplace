@@ -12,7 +12,7 @@ mod write;
 
 pub use write::write;
 
-use deckly_catalog::limits::{MAX_CATALOG_BYTES, MAX_LISTINGS, MAX_RELEASES};
+use deckly_catalog::limits::{MAX_CATALOG_BYTES, MAX_LISTINGS, MAX_RELEASES, MAX_TARGETS};
 use deckly_catalog::{CATALOG_FILE, Catalog, FORMAT, Listing, Publisher};
 use identity::Identities;
 use record::Review;
@@ -36,6 +36,9 @@ const TARGETS: [&str; 10] = [
 
 /// Files in one plugin's `media` folder.
 const MAX_MEDIA_FILES: usize = 10_000;
+
+const MAX_PROBLEMS: usize = 100;
+const MAX_PROBLEM_BYTES: usize = 1024;
 
 /// A checked registry, ready to write as a catalog.
 #[derive(Debug, Default)]
@@ -70,8 +73,9 @@ impl Snapshot {
     }
 }
 
-/// Reads and checks the registry at `root`. Every problem names its file.
+/// Reads and checks the registry at `root`, reporting up to 100 problems.
 pub fn load(root: &Path) -> Result<Snapshot, Vec<String>> {
+    read::folder(root).map_err(|e| vec![format!("{}: {e}", root.display())])?;
     let mut loader = Loader {
         root,
         problems: Vec::new(),
@@ -79,7 +83,13 @@ pub fn load(root: &Path) -> Result<Snapshot, Vec<String>> {
         snapshot: Snapshot::default(),
     };
     let mut listings = Vec::new();
-    for dir in loader.entries(&root.join("plugins"), MAX_LISTINGS) {
+    let Some(plugins) = loader.entries(&root.join("plugins"), MAX_LISTINGS) else {
+        return Err(loader.problems);
+    };
+    for dir in plugins {
+        if loader.problems.len() == MAX_PROBLEMS {
+            break;
+        }
         loader.snapshot.plugins += 1;
         listings.extend(loader.plugin(&dir));
     }
@@ -111,29 +121,35 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
-    fn problem(&mut self, path: &Path, problem: impl std::fmt::Display) {
+    fn problem(&mut self, path: &Path, problem: impl AsRef<str>) {
+        if self.problems.len() == MAX_PROBLEMS {
+            return;
+        }
         let path = path.strip_prefix(self.root).unwrap_or(path);
         let path = path.display().to_string().replace('\\', "/");
-        self.problems.push(format!("{path}: {problem}"));
+        // A JSON error can quote an entire untrusted field.
+        let mut message = format!("{path}: {:.MAX_PROBLEM_BYTES$}", problem.as_ref());
+        message.truncate(message.floor_char_boundary(MAX_PROBLEM_BYTES));
+        self.problems.push(message);
     }
 
-    fn entries(&mut self, dir: &Path, max: usize) -> Vec<PathBuf> {
-        read::entries(dir, max).unwrap_or_else(|e| {
-            self.problem(dir, e);
-            Vec::new()
-        })
+    fn entries(&mut self, dir: &Path, max: usize) -> Option<Vec<PathBuf>> {
+        read::entries(dir, max)
+            .inspect_err(|e| self.problem(dir, e))
+            .ok()
     }
 
     fn plugin(&mut self, dir: &Path) -> Option<Listing> {
-        for path in self.entries(dir, 16) {
+        for path in self.entries(dir, 16)? {
             if !["plugin.json", "releases", "media"]
                 .iter()
                 .any(|name| path.ends_with(name))
             {
                 self.problem(&path, "unexpected file");
+                return None;
             }
             if path.ends_with("media") {
-                self.entries(&path, MAX_MEDIA_FILES);
+                self.entries(&path, MAX_MEDIA_FILES)?;
             }
         }
         let path = dir.join("plugin.json");
@@ -154,20 +170,28 @@ impl Loader<'_> {
             repository: plugin.repository,
             releases: Vec::new(),
         };
-        if dir.file_name() != Some(listing.id.as_ref()) {
-            self.problem(&path, format!("is for {}", listing.id));
+        let mut problems = listing.problems();
+        if problems.is_empty() {
+            if dir.file_name() != Some(listing.id.as_ref()) {
+                problems.push(format!("is for {}", listing.id));
+            }
+            problems.extend(identity::problems(&listing));
         }
-        let problems = [
-            listing.problems(),
-            identity::problems(&listing),
-            self.identities.claim_plugin(&listing),
-        ];
-        for problem in problems.concat() {
-            self.problem(&path, problem);
+        if problems.is_empty() {
+            problems = self.identities.claim_plugin(&listing);
+        }
+        if !problems.is_empty() {
+            for problem in problems {
+                self.problem(&path, problem);
+            }
+            return None;
         }
 
         let mut record = listing.clone();
-        for path in self.entries(&dir.join("releases"), MAX_RELEASES) {
+        for path in self.entries(&dir.join("releases"), MAX_RELEASES)? {
+            if self.problems.len() == MAX_PROBLEMS {
+                break;
+            }
             match self.release(dir, &path, &listing) {
                 Ok((review, release)) => {
                     if review == Review::Approved {
@@ -195,19 +219,39 @@ impl Loader<'_> {
         listing: &Listing,
     ) -> Result<(Review, deckly_catalog::Release), Vec<String>> {
         let record: record::Release = read::json(path).map_err(|e| vec![e])?;
+
+        // Check the identity before copying it into details, paths or errors.
+        if !deckly_catalog::valid_id(&record.id) {
+            return Err(vec!["bad plugin ID".into()]);
+        }
+        if !deckly_catalog::stable_version(&record.version) {
+            return Err(vec!["release version is not a stable version".into()]);
+        }
+        let file = format!("{}.json", record.version);
+        if path.file_name() != Some(file.as_ref()) {
+            return Err(vec![format!("belongs in {file}")]);
+        }
+        if record.id != listing.id {
+            return Err(vec![format!("is for {}", record.id)]);
+        }
+        if record.source.repository != listing.repository {
+            return Err(vec!["the source is not the plugin's repository".into()]);
+        }
+        let targets = record.packages.iter().flat_map(|p| &p.targets);
+        if targets.clone().count() > MAX_TARGETS {
+            return Err(vec![format!("more than {MAX_TARGETS} targets")]);
+        }
+        for target in targets {
+            if !TARGETS.contains(&target.target.as_str()) {
+                return Err(vec![format!("unknown target {:.128}", target.target)]);
+            }
+        }
+
         let (release, details, document) = record.publish().map_err(|e| vec![e])?;
         let mut problems = release.problems(&listing.id);
         problems.extend(details.problems());
-
-        let file = format!("{}.json", record.version);
-        if path.file_name() != Some(file.as_ref()) {
-            problems.push(format!("belongs in {file}"));
-        }
-        if record.id != listing.id {
-            problems.push(format!("is for {}", record.id));
-        }
-        if record.source.repository != listing.repository {
-            problems.push("the source is not the plugin's repository".into());
+        if !problems.is_empty() {
+            return Err(problems);
         }
         for package in &release.packages {
             if !identity::is_release_file(&package.url, &listing.repository, &release.version) {
@@ -217,35 +261,29 @@ impl Loader<'_> {
                 ));
             }
         }
-        for target in release.packages.iter().flat_map(|p| &p.targets) {
-            if !TARGETS.contains(&target.target.as_str()) {
-                problems.push(format!("unknown target {:?}", target.target));
-            }
-        }
-        problems.extend(self.identities.claim_release(listing, &release));
-
-        let media = dir.join("media");
         for image in record.media.images() {
             if !image::valid_name(&image.file) {
-                problems.push(format!("bad file name {:?} for a PNG", image.file));
-                continue;
-            }
-            // A candidate's images need not be in the registry.
-            if record.review != Review::Approved {
-                continue;
-            }
-            if !image.redistributable {
+                problems.push("bad file name for a PNG".into());
+            } else if record.review == Review::Approved && !image.redistributable {
                 problems.push(format!(
                     "media/{}: no permission to redistribute it",
                     image.file
                 ));
             }
-            if let Err(e) = image::read(&media, image) {
-                problems.push(e);
-            }
         }
         if !problems.is_empty() {
             return Err(problems);
+        }
+        // A candidate's images need not be in the registry.
+        let media = dir.join("media");
+        if record.review == Review::Approved {
+            for image in record.media.images() {
+                image::read(&media, image).map_err(|e| vec![e])?;
+            }
+        }
+        let conflicts = self.identities.claim_release(listing, &release);
+        if !conflicts.is_empty() {
+            return Err(conflicts);
         }
         if record.review != Review::Approved {
             return Ok((record.review, release));
