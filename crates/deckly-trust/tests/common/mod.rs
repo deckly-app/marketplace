@@ -91,6 +91,15 @@ impl Client {
     }
 }
 
+/// Readable as its own document, but too deep to nest in a JSON record.
+pub fn deep_extension() -> serde_json::Value {
+    let mut value = serde_json::Value::Null;
+    for _ in 0..124 {
+        value = serde_json::Value::Array(vec![value]);
+    }
+    value
+}
+
 pub fn edition(generation: u64, catalog: &[u8]) -> Edition {
     Edition::new(generation, catalog)
 }

@@ -113,11 +113,26 @@ fn the_publisher_cannot_extend_its_own_authority() {
     let mut other = Authority::new().unwrap();
     other.issue_root().unwrap();
     let foreign = other.publish(&edition(2, &empty())).unwrap();
-    let mut host = authority.publish(&edition(2, &empty())).unwrap();
-    let root = "trust/2.root.json".to_string();
-    host.insert(root.clone(), foreign[&root].clone());
-    client.refuses(&host, "ignature");
+    Client::new(&other).refresh(&foreign).unwrap();
+    client.refuses(&foreign, "trust/2.root.json:");
     assert_eq!(client.cached().generation(), 1);
+}
+
+/// All three roots use the same key, so even the third has a valid
+/// signature from the first.
+#[test]
+fn a_root_cannot_skip_a_version() {
+    let (mut authority, client) = started();
+    authority.issue_root().unwrap();
+    authority.issue_root().unwrap();
+    let host = authority.publish(&edition(2, &empty())).unwrap();
+    let mut skipped = host.clone();
+    let third = skipped.remove("trust/3.root.json").unwrap();
+    skipped.insert("trust/2.root.json".into(), third);
+
+    client.refuses(&skipped, "trust/2.root.json: it is version 3");
+    assert_eq!(client.cached().generation(), 1);
+    client.refresh(&host).unwrap();
 }
 
 #[test]
@@ -305,6 +320,27 @@ fn documents_that_are_not_bound_by_a_hash_are_refused() {
     authority.omit_hashes = true;
     let host = authority.publish(&edition(2, &empty())).unwrap();
     client.refuses(&host, "no hash");
+    assert_eq!(client.cached().generation(), 1);
+}
+
+/// Repeating a delegated role must not multiply the host's traffic.
+#[test]
+fn a_repeated_role_is_downloaded_once() {
+    let mut authority = Authority::new().unwrap();
+    authority.other_roles = vec![("other".into(), vec!["other.json".into()]); 20];
+    let host = authority.publish(&edition(1, &empty())).unwrap();
+    let client = Client::new(&authority);
+    let mut downloads = 0;
+    client
+        .store()
+        .refresh(|path| {
+            if path == "trust/1.other.json" {
+                downloads += 1;
+            }
+            Ok(serve(&host, path))
+        })
+        .unwrap();
+    assert_eq!(downloads, 1);
     assert_eq!(client.cached().generation(), 1);
 }
 

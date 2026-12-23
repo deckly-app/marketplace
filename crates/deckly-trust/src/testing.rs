@@ -114,6 +114,9 @@ pub struct Authority {
     pub targets: TestKey,
     /// Online: signs the catalog, and that it is current.
     pub publisher: TestKey,
+    /// Separate online keys, when the publisher does not sign both roles.
+    pub timestamp: Option<TestKey>,
+    pub snapshot: Option<TestKey>,
     /// The paths delegated to the publisher.
     pub paths: Vec<String>,
     /// Whether the offline key also lists the catalog itself. It should not.
@@ -122,6 +125,10 @@ pub struct Authority {
     pub other_roles: Vec<(String, Vec<String>)>,
     /// Leaves out what binds the documents to each other. It should not.
     pub omit_hashes: bool,
+    /// Issue a root that lists the publisher's ID but omits its public key.
+    pub omit_publisher_key: bool,
+    /// An extension signed into the snapshot and timestamp.
+    pub extension: Option<serde_json::Value>,
     /// The clients that the next root claims to be for.
     pub environment: String,
     /// When every document but the snapshot and timestamp expires.
@@ -148,10 +155,14 @@ impl Authority {
             root: TestKey::new()?,
             targets: TestKey::new()?,
             publisher: TestKey::new()?,
+            timestamp: None,
+            snapshot: None,
             paths: vec![CATALOG_FILE.into()],
             targets_list_catalog: false,
             other_roles: Vec::new(),
             omit_hashes: false,
+            omit_publisher_key: false,
+            extension: None,
             environment: environment.into(),
             expires: Time::now().checked_add(SignedDuration::from_hours(24 * 365))?,
             issued: Vec::new(),
@@ -168,7 +179,11 @@ impl Authority {
     /// Signs a root that trusts the current keys. The key of the root before
     /// signs it too, so that clients can follow.
     pub fn issue_root(&mut self) -> Result<()> {
-        let root = self.describe_root(self.issued.len() as u64 + 1)?;
+        let mut root = self.describe_root(self.issued.len() as u64 + 1)?;
+        if self.omit_publisher_key {
+            root.keys
+                .remove(&Decoded::<Hex>::from(key_id(&self.publisher)?));
+        }
         let mut signed = sign(root.clone(), KeyHolder::Root(root.clone()), &self.root)?;
         if let Some(last) = self.issued.last() {
             let holder = KeyHolder::Root(last.root.clone());
@@ -262,10 +277,16 @@ impl Authority {
 
         let mut snapshot = Snapshot::new(SPEC.into(), version, expires);
         snapshot.meta = meta;
-        let snapshot = Document::new(snapshot, holder.clone(), &self.publisher)?;
+        if let Some(value) = &self.extension {
+            snapshot._extra.insert("extension".into(), value.clone());
+        }
+        let snapshot = Document::new(snapshot, holder.clone(), self.snapshot_key())?;
         let mut timestamp = Timestamp::new(SPEC.into(), version, expires);
         timestamp.meta = HashMap::from([("snapshot.json".into(), self.describe(&snapshot))]);
-        let timestamp = Document::new(timestamp, holder, &self.publisher)?;
+        if let Some(value) = &self.extension {
+            timestamp._extra.insert("extension".into(), value.clone());
+        }
+        let timestamp = Document::new(timestamp, holder, self.timestamp_key())?;
         files.extend([snapshot.file(), timestamp.file()]);
         for (n, issued) in self.issued.iter().enumerate() {
             files.insert(format!("trust/{}.root.json", n + 1), issued.bytes.clone());
@@ -286,6 +307,14 @@ impl Authority {
         }
     }
 
+    fn snapshot_key(&self) -> &TestKey {
+        self.snapshot.as_ref().unwrap_or(&self.publisher)
+    }
+
+    fn timestamp_key(&self) -> &TestKey {
+        self.timestamp.as_ref().unwrap_or(&self.publisher)
+    }
+
     fn describe_root(&self, version: u64) -> Result<Root> {
         let keys = |key: &TestKey| -> Result<RoleKeys> {
             Ok(RoleKeys {
@@ -299,15 +328,20 @@ impl Authority {
             consistent_snapshot: true,
             version: NonZeroU64::new(version).ok_or("version 0")?,
             expires: self.expires,
-            keys: [&self.root, &self.targets, &self.publisher]
-                .into_iter()
-                .map(|key| Ok((key_id(key)?.into(), key.public())))
-                .collect::<Result<_>>()?,
+            keys: [
+                &self.root,
+                &self.targets,
+                self.snapshot_key(),
+                self.timestamp_key(),
+            ]
+            .into_iter()
+            .map(|key| Ok((key_id(key)?.into(), key.public())))
+            .collect::<Result<_>>()?,
             roles: HashMap::from([
                 (RoleType::Root, keys(&self.root)?),
                 (RoleType::Targets, keys(&self.targets)?),
-                (RoleType::Snapshot, keys(&self.publisher)?),
-                (RoleType::Timestamp, keys(&self.publisher)?),
+                (RoleType::Snapshot, keys(self.snapshot_key())?),
+                (RoleType::Timestamp, keys(self.timestamp_key())?),
             ]),
             _extra: HashMap::from([(ENVIRONMENT.into(), self.environment.clone().into())]),
         })

@@ -142,6 +142,28 @@ fn damages(good: &[u8]) -> Vec<Vec<u8>> {
     ]
 }
 
+/// Earlier records embedded the signed objects directly. Even a record
+/// too deep to parse as one document must keep its rollback protection.
+#[test]
+fn an_existing_record_with_embedded_documents_can_be_reopened() {
+    let (mut authority, client) = started();
+    let older = authority.publish(&edition(1, &fixture())).unwrap();
+    authority.extension = Some(deep_extension());
+    let current = authority.publish(&edition(2, &empty())).unwrap();
+    let document = |name| std::str::from_utf8(&current[name]).unwrap();
+    let legacy = format!(
+        r#"{{"format":1,"content":{{"checked":0,"roots":[],"timestamp":{},"snapshot":{}}}}}"#,
+        document("trust/timestamp.json"),
+        document("trust/2.snapshot.json"),
+    );
+    fs::write(trust_file(&client), legacy).unwrap();
+
+    client.refuses(&older, "version 1 of timestamp");
+    client.refresh(&current).unwrap();
+    assert_eq!(client.cached().generation(), 2);
+    client.refuses(&older, "version 1 of timestamp");
+}
+
 /// Without its record a client would accept an older snapshot, so damage is
 /// an error and never a fresh start. Browsing does not need the record.
 #[test]
@@ -156,15 +178,17 @@ fn a_damaged_record_is_not_forgotten() {
 
     let mut damaged = damages(&good);
     let record: Value = serde_json::from_slice(&good).unwrap();
-    for (pointer, value) in [
-        ("/content/timestamp/signed/version", 1.into()),
-        ("/content/snapshot/signed/version", 1.into()),
-        ("/content/roots/0", "{}".into()),
-    ] {
+    for name in ["timestamp", "snapshot"] {
         let mut record = record.clone();
-        *record.pointer_mut(pointer).unwrap() = value;
+        let text = &mut record["content"][name];
+        let mut document: Value = serde_json::from_str(text.as_str().unwrap()).unwrap();
+        document["signed"]["version"] = 1.into();
+        *text = document.to_string().into();
         damaged.push(serde_json::to_vec(&record).unwrap());
     }
+    let mut record = record;
+    record["content"]["roots"][0] = "{}".into();
+    damaged.push(serde_json::to_vec(&record).unwrap());
     for bytes in damaged {
         assert_ne!(bytes, good);
         fs::write(&file, &bytes).unwrap();

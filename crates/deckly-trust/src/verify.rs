@@ -92,6 +92,9 @@ where
             // The caller has already looked for newer roots.
             let result = if path.ends_with(ROOT) {
                 Ok(None)
+            } else if let Some(bytes) = files.get(&path) {
+                // A repeated delegation must not cost another download.
+                Ok(Some(bytes.clone()))
             } else {
                 let result = if path.starts_with(TRUST) && files.len() >= MAX_DOCUMENTS {
                     Err(format!("more than {MAX_DOCUMENTS} documents"))

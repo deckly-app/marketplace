@@ -69,20 +69,20 @@ fn an_expired_snapshot_is_browsed_but_authorizes_nothing() {
     let authority = Authority::new().unwrap();
     let client = Client::new(&authority);
     let mut short = edition(1, &fixture());
-    short.expires = SystemTime::now() + Duration::from_secs(3);
+    let lifetime = Duration::from_secs(3);
+    short.expires = SystemTime::now() + lifetime;
     let files = authority.publish(&short).unwrap();
     let fresh = client.refresh(&files).unwrap();
     let offer = fresh.snapshot().catalog().search("sky", &host()).remove(0);
     let authorization = fresh.authorize(&offer).unwrap();
     authorization.check().unwrap();
 
-    let left = short.expires.duration_since(SystemTime::now());
-    std::thread::sleep(left.unwrap_or_default());
+    // Move the wall clock back before the first expiry check. Only
+    // running time can end this authorization.
+    set_clock_behind(HOUR);
+    std::thread::sleep(lifetime);
     assert!(authorization.check().unwrap_err().contains("expired"));
     assert!(fresh.authorize(&offer).unwrap_err().contains("expired"));
-    // Setting the clock back does not revive it.
-    set_clock_behind(HOUR);
-    assert!(authorization.check().unwrap_err().contains("expired"));
     set_clock_behind(Duration::ZERO);
     // After a restart, offline or with the same files from the host.
     assert_eq!(client.cached().bytes(), fixture());
@@ -101,6 +101,87 @@ fn an_authorization_ends_by_the_computers_clock() {
     let authorization = fresh.authorize(&offer).unwrap();
     set_clock_ahead(2 * DAY);
     assert!(authorization.check().unwrap_err().contains("expired"));
+}
+
+/// Extensions can be close to the JSON nesting limit in their own file.
+#[test]
+fn deeply_nested_documents_survive_a_restart_and_signer_replacement() {
+    let mut authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    authority.extension = Some(deep_extension());
+    let files = authority.publish(&edition(2, &fixture())).unwrap();
+    let fresh = client.refresh(&files).unwrap();
+    let cached = client.cached();
+    let offer = cached.catalog().search("sky", &host()).remove(0);
+    let authorization = fresh.authorize(&offer).unwrap();
+    client.refresh(&files).unwrap();
+    authorization.check().unwrap();
+
+    authority.extension = None;
+    authority.publisher = TestKey::new().unwrap();
+    authority.issue_root().unwrap();
+    let replacement = authority.publish(&edition(1, &empty())).unwrap();
+    client.refresh(&replacement).unwrap();
+    assert_eq!(client.cached().generation(), 1);
+    assert!(authorization.check().is_err());
+}
+
+#[test]
+fn a_root_missing_the_publishers_key_can_be_corrected() {
+    let mut authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let first = authority.publish(&edition(2, &fixture())).unwrap();
+    client.refresh(&first).unwrap();
+
+    authority.omit_publisher_key = true;
+    authority.issue_root().unwrap();
+    let broken = authority.publish(&edition(3, &empty())).unwrap();
+    assert!(client.refresh(&broken).is_err());
+    assert_eq!(client.cached().generation(), 2);
+
+    authority.omit_publisher_key = false;
+    authority.issue_root().unwrap();
+    let corrected = authority.publish(&edition(1, &empty())).unwrap();
+    client.refresh(&corrected).unwrap();
+    assert_eq!(client.cached().generation(), 1);
+}
+
+#[test]
+fn replacing_either_online_signer_allows_versions_to_restart() {
+    for role in ["timestamp", "snapshot"] {
+        let mut authority = Authority::new().unwrap();
+        let client = Client::new(&authority);
+        let first = authority.publish(&edition(2, &fixture())).unwrap();
+        client.refresh(&first).unwrap();
+
+        let key = TestKey::new().unwrap();
+        if role == "timestamp" {
+            authority.timestamp = Some(key);
+        } else {
+            authority.snapshot = Some(key);
+        }
+        authority.issue_root().unwrap();
+        let replacement = authority.publish(&edition(1, &empty())).unwrap();
+        client.refresh(&replacement).unwrap();
+        assert_eq!(client.cached().generation(), 1);
+    }
+}
+
+#[test]
+fn replacing_only_the_targets_key_keeps_the_known_versions() {
+    let mut authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let first = authority.publish(&edition(2, &fixture())).unwrap();
+    client.refresh(&first).unwrap();
+
+    authority.targets = TestKey::new().unwrap();
+    authority.issue_root().unwrap();
+    let older = authority.publish(&edition(1, &empty())).unwrap();
+    Client::new(&authority).refresh(&older).unwrap();
+    client.refuses(&older, "version");
+    assert_eq!(client.cached().generation(), 2);
+    let newer = authority.publish(&edition(3, &empty())).unwrap();
+    client.refresh(&newer).unwrap();
 }
 
 /// The owner replaces a lost or stolen signer. The thief had used up the
@@ -168,6 +249,35 @@ fn a_replaced_signer_is_remembered_when_the_refresh_fails() {
     assert_eq!(client.cached().bytes(), fixture());
     client.refresh(&second).unwrap();
     assert_eq!(client.cached().generation(), 2);
+}
+
+#[test]
+fn verified_versions_survive_a_failed_refresh() {
+    let authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let first = edition(1, &fixture());
+    let original = authority.publish(&first).unwrap();
+    let fresh = client.refresh(&original).unwrap();
+    let offer = fresh.snapshot().catalog().search("sky", &host()).remove(0);
+    let authorization = fresh.authorize(&offer).unwrap();
+
+    // The timestamp arrived, but not the snapshot.
+    let second = authority.publish(&edition(2, &empty())).unwrap();
+    let mut partial = second.clone();
+    partial.remove("trust/2.snapshot.json");
+    client.refuses(&partial, "snapshot.json: not found");
+    assert!(authorization.check().unwrap_err().contains("newer catalog"));
+    client.refuses(&original, "version");
+
+    // Now the snapshot arrived too. Even a newer timestamp cannot bring
+    // back the generation it replaced.
+    let mut partial = second.clone();
+    partial.retain(|path, _| path.starts_with("trust/"));
+    client.refuses(&partial, "catalog.json: not found");
+    let mut renewed = first;
+    renewed.revision = 3;
+    client.refuses(&authority.publish(&renewed).unwrap(), "version");
+    assert_eq!(client.cached().generation(), 1);
 }
 
 /// Another window of Deckly may have loaded the newer catalog.

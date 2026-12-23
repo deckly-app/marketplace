@@ -74,13 +74,17 @@ document, or the time since the catalog was issued: an unchanged catalog can
 be renewed for years.
 
 A document has at most 64 KiB, a catalog 16 MiB. A snapshot has at most 16
-documents, and 256 roots can follow the pinned one, counted over all
-refreshes. The client itself stops reading a file at its limit. The sizes in
+distinct metadata paths besides roots. Repeated delegations can make
+`tough` process a document more than once, but it is downloaded only once per
+refresh. At most 256 roots can follow the pinned one across all refreshes.
+The client itself stops reading a file at its limit. The sizes in
 the signed documents are upper bounds, as in TUF; the hashes fix the content.
 
-When a root replaces the snapshot or timestamp key, versions may start again.
-Otherwise a thief who signed the highest possible version would lock out the
-new signer. The old key is refused from then on.
+When a root changes the snapshot or timestamp role or its keys, versions may
+start again. Otherwise a thief who signed the highest possible version would
+lock out the new signer. This also applies if a root lists a key ID but omits
+the key itself. That key cannot authorize documents until a later root
+restores it.
 
 ## What is remembered
 
@@ -92,15 +96,22 @@ renamed, so it is always complete.
 | `trust.json` | All roots since the pinned one, the newest timestamp and snapshot documents, the time of the last successful check | Nothing is accepted |
 | `accepted.json` | The last accepted snapshot, with its roots and signed files as they came | Nothing can be browsed until the next refresh |
 
-`trust.json` changes as soon as something is verified. A new root is saved
-before anything else is loaded, and a timestamp or snapshot counts even if the
-refresh fails after it. So a host cannot bring back a replaced key or an older
-version by breaking off a refresh. `accepted.json` changes last, only when
-everything is right, and an error means that it did not change.
+Each new root is saved to `trust.json` before the next request. The timestamp
+and snapshot are saved together **after** loading finishes, including when a
+later download or check fails. Until that write, an older authorization can
+still pass, and a process that stops mid-refresh can lose the new versions.
+Put a time limit on requests. `accepted.json` changes last, only on success.
+
+The record keeps each signed document as separate JSON text so the record's
+nesting does not count against the document's parsing limit. Before replacing
+the record, the client decodes the proposed bytes, checks that the roots match
+the chain it verified and verifies the documents under the last root. It can
+also read earlier records with embedded documents.
 
 Reading either file verifies it again from the pinned root, without the dates.
 `accepted.json` does not need the other file: browsing goes on when
-`trust.json` is damaged or lost.
+`trust.json` is damaged or lost. Both refresh and offline browsing need a
+writable system temporary directory for `tough`'s verification files.
 
 ## What allows an install
 
@@ -108,7 +119,7 @@ A saved snapshot never does. The result of a refresh does, and what it
 authorized, until the first of these:
 
 - Its first document expires. This is final, also if the clock is set back.
-- The store learns of a newer root, timestamp or snapshot. This includes a
+- The store saves a newer root, timestamp or snapshot. This includes a
   refresh by another process, and one that failed after it saw them.
 - `trust.json` is damaged or lost.
 

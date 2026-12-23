@@ -114,7 +114,8 @@ impl Store {
     }
 
     /// The last accepted snapshot, for browsing. This works offline, does not
-    /// look at the dates and needs nothing but its own file.
+    /// look at the dates or the trust record, and needs writable temporary
+    /// storage for verification.
     pub fn cached(&self) -> Result<Option<Snapshot>, String> {
         let Some(accepted) = state::read::<Accepted>(&self.dir, ACCEPTED, CATALOG)? else {
             return Ok(None);
@@ -202,7 +203,8 @@ impl Store {
             roots: trust.roots().to_vec(),
             files,
         };
-        state::write(&self.dir, ACCEPTED, CATALOG, &accepted)?;
+        let bytes = state::encode(CATALOG, &accepted)?;
+        state::write(&self.dir, ACCEPTED, CATALOG, &bytes)?;
         // It is in place, so failing now would be wrong. At worst a power
         // failure brings back the one before, which can be browsed as well.
         let _ = state::sync(&self.dir, ACCEPTED);

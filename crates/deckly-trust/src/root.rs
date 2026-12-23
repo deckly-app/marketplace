@@ -3,7 +3,7 @@
 use crate::ENVIRONMENT;
 use std::fmt;
 use std::num::NonZeroU64;
-use tough::schema::{Role, RoleKeys, RoleType, Root, Signed};
+use tough::schema::{Role, RoleType, Root, Signed};
 
 /// The production root. The owner has not provisioned one, so a production
 /// client accepts nothing. The file added here holds public keys only.
@@ -100,9 +100,21 @@ impl TrustRoot {
         signed.map_err(|e| e.to_string())
     }
 
-    /// Who says what is current.
-    pub(crate) fn signers(&self) -> [Option<&RoleKeys>; 2] {
-        [RoleType::Timestamp, RoleType::Snapshot].map(|role| self.root.signed.roles.get(&role))
+    /// A role can still name a key that the new root no longer contains.
+    pub(crate) fn same_signers(&self, next: &Self) -> bool {
+        let old = &self.root.signed;
+        let new = &next.root.signed;
+        [RoleType::Timestamp, RoleType::Snapshot]
+            .into_iter()
+            .all(|role| {
+                let keys = old.roles.get(&role);
+                keys == new.roles.get(&role)
+                    && keys.is_none_or(|keys| {
+                        keys.keyids
+                            .iter()
+                            .all(|id| old.keys.get(id) == new.keys.get(id))
+                    })
+            })
     }
 
     pub(crate) fn version(&self) -> NonZeroU64 {

@@ -58,18 +58,22 @@ pub fn read<T: DeserializeOwned>(dir: &Path, file: &str, what: &str) -> Result<O
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| fail(e.to_string()))?;
+    decode(what, &bytes).map(Some)
+}
+
+pub fn decode<T: DeserializeOwned>(what: &str, bytes: &[u8]) -> Result<T, String> {
+    let fail = |e: String| format!("{what} cannot be read: {e}");
     if bytes.len() as u64 > MAX_BYTES {
         return Err(fail("it is too large".into()));
     }
-    let envelope: Envelope<T> = serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))?;
+    let envelope: Envelope<T> = serde_json::from_slice(bytes).map_err(|e| fail(e.to_string()))?;
     if envelope.format != FORMAT {
         return Err(fail(format!("format {} is not supported", envelope.format)));
     }
-    Ok(Some(envelope.content))
+    Ok(envelope.content)
 }
 
-/// Replaces a file. After an error it is as it was.
-pub fn write<T: Serialize>(dir: &Path, file: &str, what: &str, content: &T) -> Result<(), String> {
+pub fn encode(what: &str, content: &impl Serialize) -> Result<Vec<u8>, String> {
     let fail = |e: String| format!("{what} cannot be saved: {e}");
     let envelope = Envelope {
         format: FORMAT,
@@ -79,16 +83,21 @@ pub fn write<T: Serialize>(dir: &Path, file: &str, what: &str, content: &T) -> R
     if bytes.len() as u64 > MAX_BYTES {
         return Err(fail("it is too large".into()));
     }
+    Ok(bytes)
+}
+
+/// Replaces a file. After an error it is as it was.
+pub fn write(dir: &Path, file: &str, what: &str, bytes: &[u8]) -> Result<(), String> {
     let partial = dir.join(format!("{file}.partial"));
     let result = File::create(&partial)
         .and_then(|mut file| {
-            file.write_all(&bytes)?;
+            file.write_all(bytes)?;
             file.sync_all()
         })
         .and_then(|()| fs::rename(&partial, dir.join(file)));
     result.map_err(|e| {
         let _ = fs::remove_file(&partial);
-        fail(e.to_string())
+        format!("{what} cannot be saved: {e}")
     })
 }
 

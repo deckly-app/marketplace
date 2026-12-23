@@ -21,9 +21,11 @@ authorization.check()?;
 
 `Snapshot` cannot authorize anything. `Fresh` and `Authorization` come only
 from a refresh in the same run and cannot be saved. They end when the snapshot
-expires, and as soon as any process that uses the folder learns of a newer
-publication. `refresh`, `cached`, `authorize` and `check` read files; call them
-off the UI thread.
+expires or any process saves newer versions in the folder. Roots are saved
+immediately; timestamp and snapshot versions only after loading ends, even
+on a later download failure. `refresh`, `cached`, `authorize` and `check` read
+files; call them off the UI thread. Both `refresh` and `cached` need writable
+temporary storage.
 
 ## T09: publish a snapshot
 
