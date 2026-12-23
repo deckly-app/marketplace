@@ -11,13 +11,16 @@ tests: the plugins, publishers and packages in it do not exist.
 | --- | --- |
 | `crates/deckly-catalog` | Catalog format v1: parsing, local search, release selection. No I/O. |
 | `crates/deckly-registry` | `deckly-registry` checks the registry and generates a catalog. `catalog-client` is a test client. |
+| `crates/deckly-trust` | Accepts signed, current snapshots of the catalog and remembers the last one. Test keys only. |
 | `docs/catalog-v1.md` | The contract between the catalog and its readers. |
 | `docs/registry.md` | The records maintainers review, and what is checked. |
+| `docs/signed-snapshots.md` | How a client knows that a catalog is authentic and current. |
 | `docs/handoff-t02.md` | What T08, T11 and T14 can build on. |
+| `docs/handoff-t08.md` | What T09, T10, T13, T17 to T20 and T29 can build on. |
 
 ## Try it
 
-Needs Rust 1.95 or newer.
+Needs Rust 1.95 or newer and a C compiler, on Windows x64 also NASM.
 
 ```sh
 cargo run -- validate fixtures/registry
@@ -49,4 +52,6 @@ diff -r target/fixture-catalog target/fixture-catalog-2
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+# Deckly's build of the client, which has no way to trust a test root
+cargo clippy -p deckly-trust -- -D warnings
 ```

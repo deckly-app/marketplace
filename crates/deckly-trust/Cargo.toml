@@ -1,0 +1,33 @@
+[package]
+name = "deckly-trust"
+description = "Accepts signed, current Marketplace catalog snapshots and remembers the last one."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Trust in disposable test roots, and a signer for them. For tests only:
+# Deckly itself is built without it and then has no way to trust such a root.
+test-trust = ["dep:aws-lc-rs"]
+
+[dependencies]
+aws-lc-rs = { workspace = true, optional = true }
+deckly-catalog.workspace = true
+futures.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tough.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+deckly-registry.workspace = true
+deckly-trust = { path = ".", features = ["test-trust"] }
+
+[lints]
+workspace = true

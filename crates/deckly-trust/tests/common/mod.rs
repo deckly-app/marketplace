@@ -1,0 +1,91 @@
+//! A client with its state folder, and a host that serves what a disposable
+//! authority signed.
+#![allow(dead_code)]
+
+use deckly_trust::testing::{Authority, Edition, Files};
+use deckly_trust::{Fresh, Snapshot, Store, TrustRoot};
+use std::cell::Cell;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+use tempfile::TempDir;
+
+/// The catalog that the real generator makes of the fixture registry.
+pub fn fixture() -> Vec<u8> {
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/registry");
+    let dir = TempDir::new().unwrap();
+    let out = dir.path().join("out");
+    deckly_registry::write(&deckly_registry::load(&registry).unwrap(), &out).unwrap();
+    std::fs::read(out.join("catalog.json")).unwrap()
+}
+
+/// A valid catalog that differs from the fixture.
+pub fn empty() -> Vec<u8> {
+    br#"{"format":1,"listings":[]}"#.to_vec()
+}
+
+pub const HOUR: Duration = Duration::from_secs(60 * 60);
+pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+thread_local! {
+    /// How far this test's computer clock is ahead, and behind.
+    static WRONG: Cell<(Duration, Duration)> = const { Cell::new((Duration::ZERO, Duration::ZERO)) };
+}
+
+pub fn set_clock_ahead(by: Duration) {
+    WRONG.set((by, Duration::ZERO));
+}
+
+pub fn set_clock_behind(by: Duration) {
+    WRONG.set((Duration::ZERO, by));
+}
+
+fn clock() -> SystemTime {
+    let (ahead, behind) = WRONG.get();
+    SystemTime::now() + ahead - behind
+}
+
+pub struct Client {
+    pub dir: TempDir,
+    root: Vec<u8>,
+}
+
+impl Client {
+    pub fn new(authority: &Authority) -> Self {
+        Self {
+            dir: TempDir::new().unwrap(),
+            root: authority.first_root().to_vec(),
+        }
+    }
+
+    /// Opened anew for every call, as after a restart.
+    pub fn store(&self) -> Store {
+        Store::new(
+            self.dir.path().join("marketplace"),
+            TrustRoot::test(&self.root).unwrap(),
+        )
+        .with_clock(clock)
+    }
+
+    pub fn refresh(&self, host: &Files) -> Result<Fresh, String> {
+        self.store().refresh(|path, _| Ok(host.get(path).cloned()))
+    }
+
+    /// What can be browsed without a host.
+    #[track_caller]
+    pub fn cached(&self) -> Snapshot {
+        self.store().cached().unwrap().unwrap()
+    }
+
+    #[track_caller]
+    pub fn refuses(&self, host: &Files, expected: &str) {
+        let result = self.refresh(host).map(|f| f.snapshot().generation());
+        assert!(
+            result.as_ref().is_err_and(|e| e.contains(expected)),
+            "expected {expected:?}, got {result:?}"
+        );
+    }
+}
+
+pub fn edition(generation: u64, catalog: &[u8]) -> Edition {
+    Edition::new(generation, catalog)
+}

@@ -116,5 +116,5 @@ order is by name and ID.
 ## What v1 does not have
 
 A generation number, a date, an expiry and signatures. They would make the
-same input give different bytes, and belong to a document around the index
-(T08). Suspension and revocation are not here either (T13).
+same input give different bytes, and belong to the documents
+[around the index](signed-snapshots.md). Suspension and revocation are not here either (T13).
