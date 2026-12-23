@@ -1,0 +1,9 @@
+{
+  "id": "com.deckly.sample-clock",
+  "badge": "deckly",
+  "publisher": {
+    "id": "deckly",
+    "name": "Deckly"
+  },
+  "repository": "https://github.com/deckly-app/fixture-sample-clock"
+}

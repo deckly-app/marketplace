@@ -1,0 +1,280 @@
+//! The rules of the format, for the registry before it publishes and for
+//! the client after it downloads.
+
+use crate::limits::*;
+use crate::select::arch_and_os;
+use crate::{Catalog, Details, Image, Listing, Release};
+use std::collections::BTreeSet;
+use std::fmt::Display;
+
+/// Collects problems, so an author sees all of them at once.
+#[derive(Default)]
+struct Problems(Vec<String>);
+
+impl Problems {
+    fn check(&mut self, ok: bool, problem: impl FnOnce() -> String) {
+        if !ok {
+            self.0.push(problem());
+        }
+    }
+
+    /// Text on one line.
+    fn line(&mut self, what: &str, text: &str, max: usize) {
+        self.check(!text.trim().is_empty(), || format!("{what} is empty"));
+        self.check(text.chars().count() <= max, || {
+            format!("{what} is longer than {max} characters")
+        });
+        self.check(!text.contains(char::is_control), || {
+            format!("{what} has a control character")
+        });
+    }
+
+    /// Text that may have several lines, or none.
+    fn text(&mut self, what: &str, text: &str) {
+        self.check(text.chars().count() <= MAX_LONG_TEXT_CHARS, || {
+            format!("{what} is longer than {MAX_LONG_TEXT_CHARS} characters")
+        });
+        let control = |c: char| c.is_control() && c != '\n' && c != '\t';
+        self.check(!text.contains(control), || {
+            format!("{what} has a control character")
+        });
+    }
+
+    fn count(&mut self, what: &str, count: usize, max: usize) {
+        self.check(count <= max, || format!("more than {max} {what}"));
+    }
+
+    fn some(&mut self, what: &str, count: usize, max: usize) {
+        self.check(count > 0, || format!("no {what}"));
+        self.count(what, count, max);
+    }
+
+    fn unique<T: Ord + Display>(&mut self, what: &str, items: impl IntoIterator<Item = T>) {
+        let mut seen = BTreeSet::new();
+        for item in items {
+            let text = item.to_string();
+            self.check(seen.insert(item), || {
+                format!("{what}{} is listed twice", shorten(&text))
+            });
+        }
+    }
+
+    fn sha256(&mut self, what: &str, hash: &str) {
+        self.check(hash.len() == 64 && is_lower_hex(hash), || {
+            format!("{what} has no lowercase SHA-256")
+        });
+    }
+
+    fn https(&mut self, what: &str, url: &str) {
+        self.check(is_https(url), || {
+            format!("{what} {:?} is not an https address", shorten(url))
+        });
+    }
+
+    fn image(&mut self, what: &str, image: &Image, max: u64) {
+        self.sha256(what, &image.sha256);
+        self.check(image.bytes > 0, || format!("{what} is empty"));
+        self.check(image.bytes <= max, || {
+            format!("{what} is larger than {max} bytes")
+        });
+        let side = 1..=MAX_IMAGE_SIDE;
+        self.check(
+            side.contains(&image.width) && side.contains(&image.height),
+            || format!("{what} is not 1 to {MAX_IMAGE_SIDE} pixels wide and high"),
+        );
+    }
+}
+
+/// The start of a text of unknown length, for a message.
+fn shorten(text: &str) -> String {
+    text.chars().take(200).collect()
+}
+
+fn is_lower_hex(text: &str) -> bool {
+    text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_https(url: &str) -> bool {
+    url.len() <= MAX_URL_BYTES
+        && url
+            .strip_prefix("https://")
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        && url.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Whether `id` can be a plugin, action or publisher ID. The rule is the
+/// plugin manifest's, and an ID also cannot end with a dot: Windows drops
+/// it from folder names.
+pub fn valid_id(id: &str) -> bool {
+    (1..=MAX_ID_BYTES).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && !id.starts_with('.')
+        && !id.ends_with('.')
+        && !id.contains("..")
+}
+
+impl Release {
+    /// What is wrong with this release of the plugin `id`.
+    pub fn problems(&self, id: &str) -> Vec<String> {
+        let mut p = Problems::default();
+        let version = &self.version;
+        p.check(version.pre.is_empty() && version.build.is_empty(), || {
+            format!("{} is not a stable version", shorten(&version.to_string()))
+        });
+        p.line("the name", &self.name, MAX_NAME_CHARS);
+        p.line("the summary", &self.summary, MAX_SUMMARY_CHARS);
+        p.line("the license", &self.license, MAX_NAME_CHARS);
+        p.some("categories", self.categories.len(), MAX_CATEGORIES);
+        p.count("tags", self.tags.len(), MAX_TAGS);
+        for category in &self.categories {
+            p.line("a category", category, MAX_NAME_CHARS);
+        }
+        for tag in &self.tags {
+            p.line("a tag", tag, MAX_NAME_CHARS);
+        }
+        p.unique(
+            "category ",
+            self.categories.iter().map(|c| format!("{c:?}")),
+        );
+        p.unique("tag ", self.tags.iter().map(|t| format!("{t:?}")));
+
+        p.some("actions", self.actions.len(), MAX_ACTIONS);
+        for action in &self.actions {
+            let own = action
+                .id
+                .strip_prefix(id)
+                .is_some_and(|r| r.starts_with('.'));
+            p.check(valid_id(&action.id) && own, || {
+                let action = shorten(&action.id);
+                format!("action {action:?} does not start with the plugin ID or is not valid")
+            });
+            p.line("an action name", &action.name, MAX_NAME_CHARS);
+        }
+        p.unique("action ", self.actions.iter().map(|a| &a.id));
+
+        let range = &self.deckly;
+        p.check(range.below.as_ref().is_none_or(|v| *v > range.min), || {
+            "no Deckly version fits: `below` is not above `min`".into()
+        });
+        p.check(self.protocol > 0, || "protocol 0 does not exist".into());
+
+        p.https("the repository", &self.source.repository);
+        let revision = &self.source.revision;
+        p.check(
+            matches!(revision.len(), 40 | 64) && is_lower_hex(revision),
+            || "the source revision is not a full commit hash".into(),
+        );
+
+        p.some("packages", self.packages.len(), MAX_PACKAGES);
+        for package in &self.packages {
+            p.https("the package", &package.url);
+            p.sha256("a package", &package.sha256);
+            p.check((1..=MAX_PACKAGE_BYTES).contains(&package.bytes), || {
+                format!("a package's size is not 1 to {MAX_PACKAGE_BYTES} bytes")
+            });
+            p.check(!package.targets.is_empty(), || {
+                "a package has no targets".into()
+            });
+        }
+        let targets = || self.packages.iter().flat_map(|p| &p.targets);
+        p.count("targets", targets().count(), MAX_TARGETS);
+        for target in targets() {
+            let triple = &target.target;
+            let known = triple.len() <= MAX_SHORT_TEXT_BYTES
+                && triple.bytes().all(|b| b.is_ascii_graphic());
+            let Some((_, os)) = arch_and_os(triple).filter(|_| known) else {
+                p.0.push(format!("unknown target {:?}", shorten(triple)));
+                continue;
+            };
+            if os == "linux" {
+                p.check(!target.sessions.is_empty(), || {
+                    format!("target {triple} names no desktop session")
+                });
+            } else {
+                p.check(target.sessions.is_empty(), || {
+                    format!("target {triple} has no desktop sessions to name")
+                });
+            }
+            p.unique("session ", target.sessions.iter().map(|s| format!("{s:?}")));
+        }
+        p.unique("target ", targets().map(|t| &t.target));
+
+        p.image("the icon", &self.icon, MAX_ICON_BYTES);
+        p.sha256("the details document", &self.details.sha256);
+        p.check(
+            (1..=MAX_DETAILS_BYTES).contains(&self.details.bytes),
+            || format!("the details document is not 1 to {MAX_DETAILS_BYTES} bytes"),
+        );
+        p.0
+    }
+}
+
+impl Details {
+    /// What is wrong with this document.
+    pub fn problems(&self) -> Vec<String> {
+        let mut p = Problems::default();
+        p.text("the description", &self.description);
+        p.text("the changelog", &self.changelog);
+        p.count("access declarations", self.access.len(), MAX_ACCESS);
+        for access in &self.access {
+            p.line("declared access", &access.what, MAX_ACCESS_CHARS);
+            p.line("the reason for access", &access.why, MAX_ACCESS_CHARS);
+        }
+        p.count("paid services", self.paid_services.len(), MAX_PAID_SERVICES);
+        for service in &self.paid_services {
+            p.line("a paid service", service, MAX_NAME_CHARS);
+        }
+        p.https("the support address", &self.support_url);
+        p.count("screenshots", self.screenshots.len(), MAX_SCREENSHOTS);
+        for image in &self.screenshots {
+            p.image("a screenshot", image, MAX_SCREENSHOT_BYTES);
+        }
+        if let Some(image) = &self.banner {
+            p.image("the banner", image, MAX_BANNER_BYTES);
+        }
+        p.0
+    }
+}
+
+impl Listing {
+    /// What is wrong with the listing itself; not with its releases.
+    pub fn problems(&self) -> Vec<String> {
+        let mut p = Problems::default();
+        p.check(valid_id(&self.id), || {
+            format!("bad plugin ID {:?}", shorten(&self.id))
+        });
+        p.check(valid_id(&self.publisher.id), || {
+            format!("bad publisher ID {:?}", shorten(&self.publisher.id))
+        });
+        p.line("the publisher name", &self.publisher.name, MAX_NAME_CHARS);
+        p.https("the repository", &self.repository);
+        p.count("releases", self.releases.len(), MAX_RELEASES);
+        p.unique("version ", self.releases.iter().map(|r| &r.version));
+        p.0
+    }
+}
+
+impl Catalog {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let mut p = Problems::default();
+        p.count("listings", self.listings.len(), MAX_LISTINGS);
+        let ids = self.listings.iter().map(|l| l.id.to_ascii_lowercase());
+        p.unique("plugin ", ids);
+        if let Some(problem) = p.0.first() {
+            return Err(problem.clone());
+        }
+        for listing in &self.listings {
+            if let Some(problem) = listing.problems().first() {
+                return Err(format!("{}: {problem}", shorten(&listing.id)));
+            }
+            for release in &listing.releases {
+                if let Some(problem) = release.problems(&listing.id).first() {
+                    return Err(format!("{} {}: {problem}", listing.id, release.version));
+                }
+            }
+        }
+        Ok(())
+    }
+}

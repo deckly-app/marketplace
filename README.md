@@ -1,0 +1,52 @@
+# Deckly Marketplace registry
+
+The record of Marketplace listings and approved releases, and the tools that
+check it and generate the catalog Deckly reads. Plugin packages stay in their
+publishers' repositories; none are stored here.
+
+There is no live registry yet. `fixtures/registry` holds made-up listings for
+tests: the plugins, publishers and packages in it do not exist.
+
+| Path | Purpose |
+| --- | --- |
+| `crates/deckly-catalog` | Catalog format v1: parsing, local search, release selection. No I/O. |
+| `crates/deckly-registry` | `deckly-registry` checks the registry and generates a catalog. `catalog-client` is a test client. |
+| `docs/catalog-v1.md` | The contract between the catalog and its readers. |
+| `docs/registry.md` | The records maintainers review, and what is checked. |
+| `docs/handoff-t02.md` | What T08, T11 and T14 can build on. |
+
+## Try it
+
+Needs Rust 1.95 or newer.
+
+```sh
+cargo run -- validate fixtures/registry
+cargo run -- generate fixtures/registry target/fixture-catalog
+
+# Newest release for Wayland: 0.0.2
+cargo run --bin catalog-client -- target/fixture-catalog search sky \
+  --target x86_64-unknown-linux-gnu --session wayland --deckly 0.0.6 --protocol 1
+
+# 0.0.2 dropped Intel Macs, so they are offered 0.0.1
+cargo run --bin catalog-client -- target/fixture-catalog search sky \
+  --target x86_64-apple-darwin --deckly 0.0.6 --protocol 1
+
+# Loads and verifies the details and images
+cargo run --bin catalog-client -- target/fixture-catalog show com.example.sky \
+  --target x86_64-pc-windows-msvc --deckly 0.0.6 --protocol 1
+
+# The next catalog, checked against the published one, is identical
+cargo run -- generate fixtures/registry target/fixture-catalog-2 \
+  --previous target/fixture-catalog/catalog.json
+diff -r target/fixture-catalog target/fixture-catalog-2
+```
+
+`generate` never overwrites; delete the two folders to run this again.
+
+## Checks
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```

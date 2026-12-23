@@ -1,0 +1,64 @@
+{
+  "id": "com.deckly.sample-clock",
+  "version": "0.0.2",
+  "review": "pending",
+  "name": "Sample Clock",
+  "summary": "Fixture listing: shows a pretend time.",
+  "description": "Fixture listing for tests. No such plugin exists.",
+  "license": "MIT",
+  "categories": [
+    "information"
+  ],
+  "tags": [
+    "fixture",
+    "time"
+  ],
+  "actions": [
+    {
+      "id": "com.deckly.sample-clock.face",
+      "name": "Clock Face"
+    }
+  ],
+  "deckly": {
+    "min": "0.0.4"
+  },
+  "protocol": 1,
+  "source": {
+    "repository": "https://github.com/deckly-app/fixture-sample-clock",
+    "revision": "37e237ec6eabcb1077f34b2057bc164b915974d9"
+  },
+  "packages": [
+    {
+      "url": "https://github.com/deckly-app/fixture-sample-clock/releases/download/v0.0.2/com.deckly.sample-clock-0.0.2.decklyPlugin",
+      "bytes": 810000,
+      "sha256": "5bb21fa6e3c6011736100463563c030728688514d9e0c1544b30ff9e98ae93ab",
+      "targets": [
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "sessions": [
+            "x11",
+            "wayland"
+          ]
+        },
+        {
+          "target": "x86_64-pc-windows-msvc"
+        }
+      ]
+    }
+  ],
+  "changelog": "Waiting for review.",
+  "access": [],
+  "paid_services": [],
+  "support_url": "https://github.com/deckly-app/fixture-sample-clock/issues",
+  "media": {
+    "icon": {
+      "file": "icon.png",
+      "sha256": "1254a7e16b658215018f07a8679b456271e5e14e22a04a66f824f3d02782d994",
+      "bytes": 136,
+      "width": 64,
+      "height": 64,
+      "redistributable": true
+    },
+    "screenshots": []
+  }
+}

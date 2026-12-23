@@ -1,0 +1,9 @@
+{
+  "id": "com.example.dice",
+  "badge": "community",
+  "publisher": {
+    "id": "example-tabletop",
+    "name": "Example Tabletop"
+  },
+  "repository": "https://github.com/deckly-fixtures/sample-dice"
+}

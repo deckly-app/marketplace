@@ -1,0 +1,74 @@
+{
+  "id": "com.example.dice",
+  "version": "0.0.9",
+  "review": "approved",
+  "name": "Sample Dice",
+  "summary": "Fixture listing: rolls imaginary dice.",
+  "description": "Fixture listing for tests. No such plugin exists.",
+  "license": "MIT",
+  "categories": [
+    "games"
+  ],
+  "tags": [
+    "fixture",
+    "random"
+  ],
+  "actions": [
+    {
+      "id": "com.example.dice.roll",
+      "name": "Roll Dice"
+    }
+  ],
+  "deckly": {
+    "min": "0.0.4"
+  },
+  "protocol": 1,
+  "source": {
+    "repository": "https://github.com/deckly-fixtures/sample-dice",
+    "revision": "4f5ecb2fad0484d9e382413b564cee9b894ff0c4"
+  },
+  "packages": [
+    {
+      "url": "https://github.com/deckly-fixtures/sample-dice/releases/download/v0.0.9/com.example.dice-0.0.9-linux.decklyPlugin",
+      "bytes": 900000,
+      "sha256": "cca613c45426177ba42d5214dcab5396ab7c10b8ec52cf9570d6a417861bfa9c",
+      "targets": [
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "sessions": [
+            "x11",
+            "wayland"
+          ]
+        }
+      ]
+    },
+    {
+      "url": "https://github.com/deckly-fixtures/sample-dice/releases/download/v0.0.9/com.example.dice-0.0.9-desktop.decklyPlugin",
+      "bytes": 950000,
+      "sha256": "56d0ec48d3af754b996cae2dd78a0aad777d94aee647dfca1c97b8ae43dd28a9",
+      "targets": [
+        {
+          "target": "x86_64-pc-windows-msvc"
+        },
+        {
+          "target": "aarch64-apple-darwin"
+        }
+      ]
+    }
+  ],
+  "changelog": "Fixture release 0.0.9.",
+  "access": [],
+  "paid_services": [],
+  "support_url": "https://github.com/deckly-fixtures/sample-dice/issues",
+  "media": {
+    "icon": {
+      "file": "icon.png",
+      "sha256": "f5244f4e28d0e5e91049c827ee027bf3ff5840eb27ab4b1763fd1c83dd4d5e87",
+      "bytes": 136,
+      "width": 64,
+      "height": 64,
+      "redistributable": true
+    },
+    "screenshots": []
+  }
+}

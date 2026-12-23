@@ -1,0 +1,9 @@
+{
+  "id": "com.example.sky",
+  "badge": "community",
+  "publisher": {
+    "id": "example-sky-labs",
+    "name": "Example Sky Labs"
+  },
+  "repository": "https://github.com/deckly-fixtures/sample-sky"
+}

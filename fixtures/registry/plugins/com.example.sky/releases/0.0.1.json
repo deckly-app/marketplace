@@ -1,0 +1,84 @@
+{
+  "id": "com.example.sky",
+  "version": "0.0.1",
+  "review": "approved",
+  "name": "Sample Sky",
+  "summary": "Fixture listing: shows made-up sky conditions.",
+  "description": "Fixture listing for tests. No such plugin exists.",
+  "license": "MIT",
+  "categories": [
+    "information"
+  ],
+  "tags": [
+    "fixture",
+    "forecast"
+  ],
+  "actions": [
+    {
+      "id": "com.example.sky.conditions",
+      "name": "Current Conditions"
+    }
+  ],
+  "deckly": {
+    "min": "0.0.4"
+  },
+  "protocol": 1,
+  "source": {
+    "repository": "https://github.com/deckly-fixtures/sample-sky",
+    "revision": "ccc0a4707cf3decf70f9e1a98218a514d2c624b3"
+  },
+  "packages": [
+    {
+      "url": "https://github.com/deckly-fixtures/sample-sky/releases/download/v0.0.1/com.example.sky-0.0.1.decklyPlugin",
+      "bytes": 1200000,
+      "sha256": "4ec4878185b2ae68e53f1afbd99f88d4a5414662798e0f21ef852247c8b48971",
+      "targets": [
+        {
+          "target": "x86_64-unknown-linux-gnu",
+          "sessions": [
+            "x11",
+            "wayland"
+          ]
+        },
+        {
+          "target": "x86_64-pc-windows-msvc"
+        },
+        {
+          "target": "aarch64-apple-darwin"
+        },
+        {
+          "target": "x86_64-apple-darwin"
+        }
+      ]
+    }
+  ],
+  "changelog": "First fixture release.",
+  "access": [
+    {
+      "what": "Network: sky.example.com",
+      "why": "Loads the made-up conditions."
+    }
+  ],
+  "paid_services": [],
+  "support_url": "https://github.com/deckly-fixtures/sample-sky/issues",
+  "media": {
+    "icon": {
+      "file": "icon.png",
+      "sha256": "6f5f1e8cfe133ef66fcc1c46d76e866752556be1d8efe179702d528e66478d26",
+      "bytes": 136,
+      "width": 64,
+      "height": 64,
+      "redistributable": true
+    },
+    "screenshots": [
+      {
+        "file": "screenshot.png",
+        "sha256": "a32f58b2ff6399fa6317e865335545776d8e34823f1b608c83436ee413ec0f19",
+        "bytes": 461,
+        "width": 320,
+        "height": 180,
+        "redistributable": true
+      }
+    ]
+  }
+}
