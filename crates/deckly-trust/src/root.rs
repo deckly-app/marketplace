@@ -2,7 +2,8 @@
 
 use crate::ENVIRONMENT;
 use std::fmt;
-use tough::schema::{Root, Signed};
+use std::num::NonZeroU64;
+use tough::schema::{Role, RoleKeys, RoleType, Root, Signed};
 
 /// The production root. The owner has not provisioned one, so a production
 /// client accepts nothing. The file added here holds public keys only.
@@ -39,12 +40,14 @@ impl Environment {
     }
 }
 
-/// The root that a client starts from. It never changes: a later root has to
-/// be signed by the one before.
+/// A root that a client trusts. It starts from the one that comes with
+/// Deckly and never changes; each later root has to be signed by the one
+/// before.
 #[derive(Clone)]
 pub struct TrustRoot {
-    pub(crate) environment: Environment,
-    pub(crate) bytes: Vec<u8>,
+    environment: Environment,
+    root: Signed<Root>,
+    bytes: Vec<u8>,
 }
 
 impl TrustRoot {
@@ -67,8 +70,51 @@ impl TrustRoot {
         root.signed.verify_role(&root).map_err(|e| fail(&e))?;
         Ok(Self {
             environment,
+            root,
             bytes: bytes.to_vec(),
         })
+    }
+
+    /// The next root, if this one has signed it. `tough` can do this too, but
+    /// only together with the documents after it, and it does not know about
+    /// environments.
+    pub(crate) fn follow(&self, next: &str) -> Result<Self, String> {
+        let next = Self::pin(self.environment, next.as_bytes())?;
+        self.verify(&next.root)?;
+        if next.version().get() != self.next_version() {
+            return Err(format!("it is version {}", next.version()));
+        }
+        Ok(next)
+    }
+
+    /// The last of `roots`, which follow this one.
+    pub(crate) fn follow_all(&self, roots: &[String]) -> Result<Self, String> {
+        roots
+            .iter()
+            .try_fold(self.clone(), |root, next| root.follow(next))
+    }
+
+    /// Whether the keys in this root signed `document`.
+    pub(crate) fn verify<T: Role>(&self, document: &Signed<T>) -> Result<(), String> {
+        let signed = self.root.signed.verify_role(document);
+        signed.map_err(|e| e.to_string())
+    }
+
+    /// Who says what is current.
+    pub(crate) fn signers(&self) -> [Option<&RoleKeys>; 2] {
+        [RoleType::Timestamp, RoleType::Snapshot].map(|role| self.root.signed.roles.get(&role))
+    }
+
+    pub(crate) fn version(&self) -> NonZeroU64 {
+        self.root.signed.version
+    }
+
+    pub(crate) fn next_version(&self) -> u64 {
+        self.version().get().saturating_add(1)
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 }
 

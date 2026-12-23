@@ -8,9 +8,10 @@ let store = Store::new(folder, TrustRoot::production()?);
 // At startup and offline: to browse, with snapshot.issued() as its date.
 let saved: Option<Snapshot> = store.cached()?;
 
-// Fetch gets a relative path and a size limit. Ok(None) means that the host
-// says the file does not exist; every other failure is an Err.
-let fresh: Fresh = store.refresh(|path, max| fetch(path, max))?;
+// `open` gets a relative path and returns the body as an `io::Read`. Ok(None)
+// means that the host says the file does not exist; every other failure is an
+// Err. The store stops reading at the file's limit.
+let fresh: Fresh = store.refresh(|path| open(path))?;
 let authorization = fresh.authorize(&offer)?;
 
 // Compare the download with authorization.package(), and right before the
@@ -19,14 +20,26 @@ authorization.check()?;
 ```
 
 `Snapshot` cannot authorize anything. `Fresh` and `Authorization` come only
-from a refresh in the same run, end when the snapshot expires and cannot be
-saved. `refresh` and `cached` block; call them off the UI thread.
+from a refresh in the same run and cannot be saved. They end when the snapshot
+expires, and as soon as any process that uses the folder learns of a newer
+publication. `refresh`, `cached`, `authorize` and `check` read files; call them
+off the UI thread.
 
 ## T09: publish a snapshot
 
 - The layout and the upload order are in the contract. `testing::Authority`
   and `Edition` make the files for a test host; details and media come from
   `deckly-registry generate`.
+- Never publish other content under a number that was used before, not even for
+  a snapshot that clients refused. Clients would refuse the correction too.
+  The test signer gives the same bytes for the same version.
+- Keep the publisher document valid for longer than the snapshot and
+  timestamp. If it has to change, even its date only, use a new generation.
+- Never drop a role from the snapshot. TUF clients refuse that until the
+  snapshot key is replaced.
+- `open` must reach the host. An answer from an HTTP cache would make an old
+  publication look current until it expires. Set a time limit: the store
+  limits the size only, and other refreshes have to wait.
 - `deckly_catalog::Client` still loads details and images, with an offer from
   a `Snapshot`. Its `catalog()` reads an unsigned `catalog.json`, for fixtures.
 
@@ -36,14 +49,18 @@ saved. `refresh` and `cached` block; call them off the UI thread.
   with disposable keys. The owner's steps and tools are open.
 - The pinned root must stay the first one: saved state is verified from it.
   Replacing the pinned root itself, after losing the root key, needs a
-  migration that does not exist.
+  migration that does not exist. The same goes for the 257th root after it:
+  clients keep their catalog, but refuse to go on.
+- A replaced signer takes effect with the new root alone, before there is a new
+  timestamp. Publish both together, or clients cannot refresh in between.
 
 ## T13 and T19: revocations
 
 - A second role next to `catalog-publisher` does not break this client, unless
-  it lists `catalog.json`. But `tough` loads every delegated role, at most
-  64 KiB each here, and one that has expired stops the catalog too. To refresh
-  revocations independently, give them their own snapshot and timestamp.
+  it lists `catalog.json`. But `tough` loads every delegated role, and one that
+  has expired stops the catalog too. A snapshot has at most 16 documents of
+  64 KiB each. To refresh revocations independently, give them their own
+  snapshot and timestamp.
 - An `Authorization` does not know about revocations. Check those separately.
 
 ## T17, T18 and T20: Deckly
@@ -51,17 +68,26 @@ saved. `refresh` and `cached` block; call them off the UI thread.
 - `authorize` takes an offer from any snapshot, so the user can pick one in the
   saved catalog. It fails when the current catalog has other data for it.
 - `Authorization::publisher` is what to bind an install to.
-- An older `Fresh` stays valid until it expires. Keep the newest only.
+- After "a newer catalog has replaced", get the newest `Fresh` (refresh again if
+  another process did) and authorize the same offer once more. If the package
+  is still listed, its hash is the same and the download can be used.
+- After "the record of trusted versions" is damaged or missing, the catalog can
+  still be browsed, but nothing installs until the folder is deleted. That
+  forgets which versions and keys were seen, so ask the user. Do not do it
+  automatically.
 
 ## T29: production
 
 Decisions for the owner: where the keys live and how many must sign, how long
-each document is valid, and whether 30 days is the right limit. Then add the
-public root file in `crates/deckly-trust/src/root.rs`.
+each document is valid, whether 30 days is the right limit, and whether a user
+may reset a damaged store. Then add the public root file in
+`crates/deckly-trust/src/root.rs`.
 
 ## Cost
 
 `tough` brings `tokio`, `rustls` and `aws-lc-rs`, also without its network
-feature. `aws-lc-rs` compiles C, so building needs a C compiler, and on
-Windows x64 NASM or `AWS_LC_SYS_PREBUILT_NASM=1`. A smaller tree would mean
-writing the trust protocol ourselves. `deckly-catalog` does not depend on it.
+feature: 107 more packages in `Cargo.lock`. `aws-lc-rs` compiles C, so building
+needs a C compiler. On Windows x64 it uses NASM, or its own prebuilt objects if
+there is none. Smaller implementations of the protocol exist, but `tough` is the
+established one; this was not a full comparison. `deckly-catalog` does not
+depend on it.

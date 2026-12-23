@@ -8,6 +8,7 @@ pub mod testing;
 mod fresh;
 mod root;
 mod state;
+mod trust;
 mod verify;
 
 pub use fresh::{Authorization, Fresh};
@@ -15,11 +16,14 @@ pub use root::TrustRoot;
 
 use deckly_catalog::{CATALOG_FILE, Catalog};
 use fresh::Started;
-use state::Accepted;
-use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 use tough::ExpirationEnforcement::{Safe, Unsafe};
+use trust::Trust;
 
 /// The role that the offline keys allow to sign the catalog, and only that.
 const CATALOG_ROLE: &str = "catalog-publisher";
@@ -28,7 +32,7 @@ const ENVIRONMENT: &str = "x-deckly-environment";
 /// The field of the signed catalog entry with the time it was approved.
 const ISSUED: &str = "issued";
 
-/// The longest time that a snapshot may claim to be current.
+/// The longest time that a snapshot may still be current when it is loaded.
 const MAX_FRESHNESS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How far a computer's clock may be behind the publisher's.
 const MAX_CLOCK_ERROR: Duration = Duration::from_secs(10 * 60);
@@ -73,19 +77,32 @@ impl Snapshot {
     }
 }
 
-/// The accepted snapshot of one trust root, kept in a folder.
-#[derive(Debug)]
+/// What a client knows about one trust root, kept in a folder: the newest
+/// keys and versions, and apart from them the last accepted snapshot.
+#[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
-    trust: TrustRoot,
+    pinned: TrustRoot,
     clock: fn() -> SystemTime,
 }
+
+/// The accepted snapshot as its files came. Nothing in it is trusted when it
+/// is read: they are verified again, starting from the pinned root. It does
+/// not need the record of trusted versions, and does not replace it.
+#[derive(Serialize, Deserialize)]
+struct Accepted {
+    roots: Vec<String>,
+    files: BTreeMap<String, String>,
+}
+
+const ACCEPTED: &str = "accepted.json";
+const CATALOG: &str = "the saved catalog";
 
 impl Store {
     pub fn new(dir: impl Into<PathBuf>, trust: TrustRoot) -> Self {
         Self {
             dir: dir.into(),
-            trust,
+            pinned: trust,
             clock: SystemTime::now,
         }
     }
@@ -96,88 +113,140 @@ impl Store {
         Self { clock, ..self }
     }
 
-    /// The last accepted snapshot, for browsing. This works offline and does
-    /// not look at the dates.
+    /// The last accepted snapshot, for browsing. This works offline, does not
+    /// look at the dates and needs nothing but its own file.
     pub fn cached(&self) -> Result<Option<Snapshot>, String> {
-        let Some(accepted) = state::read(&self.dir)? else {
+        let Some(accepted) = state::read::<Accepted>(&self.dir, ACCEPTED, CATALOG)? else {
             return Ok(None);
         };
         let known = folder()?;
-        Ok(Some(self.replay(&accepted.files, known.path())?.snapshot))
+        let fetch = |path: &str| {
+            let text = accepted.files.get(path);
+            Ok(text.map(|text| text.clone().into_bytes()))
+        };
+        self.pinned
+            .follow_all(&accepted.roots)
+            .and_then(|root| verify::verify(&root, known.path(), Unsafe, fetch))
+            .map(|(snapshot, _)| Some(snapshot))
+            .map_err(|e| format!("{CATALOG} is not valid: {e}"))
     }
 
     /// Loads and checks the current snapshot, then replaces the accepted one.
-    /// After an error the accepted one is still there.
-    pub fn refresh<F>(&self, mut fetch: F) -> Result<Fresh, String>
+    /// After an error the accepted one is still there. What was learned about
+    /// keys and versions before the error is kept.
+    ///
+    /// `fetch` opens a file by its relative path. `Ok(None)` means that the
+    /// host says it does not exist. No more is read than a file may have.
+    pub fn refresh<F, R>(&self, mut fetch: F) -> Result<Fresh, String>
     where
-        F: FnMut(&str, u64) -> Result<Option<Vec<u8>>, String>,
+        F: FnMut(&str) -> Result<Option<R>, String>,
+        R: Read,
     {
-        let _lock = state::lock(&self.dir)?;
-        let accepted = state::read(&self.dir)?;
-        // The replay leaves in `known` what the next snapshot has to follow.
-        let known = folder()?;
-        let before = accepted
-            .as_ref()
-            .map(|accepted| self.replay(&accepted.files, known.path()))
-            .transpose()?;
-        let started = Started::now(self.clock);
-        let now = started.time;
-        let checked = now
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| CLOCK_BEHIND)?
-            .as_secs();
-        if accepted.as_ref().is_some_and(|a| checked < a.checked) {
-            return Err(CLOCK_BEHIND.into());
-        }
-
-        let root = before.as_ref().map_or(&self.trust, |b| &b.root);
-        let saved = |path: &str| {
-            // Its name is its hash, unlike that of the documents.
-            let catalog = path.strip_suffix(CATALOG_FILE)?;
-            let files = &accepted.as_ref()?.files;
-            files.get(path).filter(|_| !catalog.contains('/')).cloned()
+        let mut load = |path: &str| {
+            let file = fetch(path)?;
+            file.map(|file| verify::read_limited(path, file))
+                .transpose()
         };
-        let verified = verify::verify(root, known.path(), Safe, |path, max| match saved(path) {
-            Some(bytes) => Ok(Some(bytes)),
-            None => fetch(path, max),
-        })?;
-        let snapshot = &verified.snapshot;
-        if snapshot.issued > now + MAX_CLOCK_ERROR {
+        let _lock = state::lock(&self.dir)?;
+        let mut trust = self.trust()?;
+        let started = Started::new(self.clock);
+        if seconds(started.time)? < trust.checked() {
             return Err(CLOCK_BEHIND.into());
         }
-        if snapshot.expires <= now {
-            return Err("the catalog has expired".into());
+
+        // Saved one by one: whatever happens next, an old key stays replaced.
+        loop {
+            let path = verify::next_root(trust.root());
+            let fail = |e| format!("{path}: {e}");
+            let Some(root) = load(&path).map_err(fail)? else {
+                break;
+            };
+            trust.follow(root).map_err(fail)?;
+            trust.write(&self.dir)?;
         }
-        if snapshot.expires > now + MAX_FRESHNESS {
-            let days = MAX_FRESHNESS.as_secs() / (24 * 60 * 60);
-            return Err(format!("the catalog is dated more than {days} days ahead"));
+
+        // The catalog's name is its hash, so an unchanged one is not loaded.
+        let saved = self.cached().ok().flatten().map(|saved| {
+            let hash = deckly_catalog::sha256(&saved.bytes);
+            (format!("{hash}.{CATALOG_FILE}"), saved.bytes)
+        });
+        let known = folder()?;
+        trust.prepare(known.path())?;
+        let before = trust.position();
+        let verified = verify::verify(trust.root(), known.path(), Safe, |path| match &saved {
+            Some((name, bytes)) if name == path => Ok(Some(bytes.clone())),
+            _ => load(path),
+        });
+        // What was verified before a failure counts, as in TUF.
+        let advanced = trust.advance(known.path());
+        let now = started.now();
+        let accepted = verified.and_then(|(snapshot, files)| {
+            advanced?;
+            check_dates(&snapshot, now)?;
+            Ok((snapshot, files))
+        });
+        if accepted.is_ok() {
+            trust.set_checked(seconds(now)?);
         }
-        // `tough` has refused lower generations, unless the signer is new.
-        if let Some(before) = before.filter(|_| !verified.signer_replaced) {
-            let old = &before.snapshot;
-            if old.generation == snapshot.generation && old.bytes != snapshot.bytes {
-                return Err(format!(
-                    "the catalog of generation {} was replaced",
-                    old.generation
-                ));
+        if accepted.is_ok() || trust.position() != before {
+            trust.write(&self.dir)?;
+        }
+        let (snapshot, files) = accepted?;
+
+        let files = files
+            .into_iter()
+            .map(|(path, bytes)| Ok((path, String::from_utf8(bytes)?)))
+            .collect::<Result<_, std::string::FromUtf8Error>>()
+            .map_err(|e| format!("{CATALOG} cannot be saved: {e}"))?;
+        let accepted = Accepted {
+            roots: trust.roots().to_vec(),
+            files,
+        };
+        state::write(&self.dir, ACCEPTED, CATALOG, &accepted)?;
+        // It is in place, so failing now would be wrong. At worst a power
+        // failure brings back the one before, which can be browsed as well.
+        let _ = state::sync(&self.dir, ACCEPTED);
+        Ok(Fresh::new(
+            snapshot,
+            started,
+            self.clone(),
+            trust.position(),
+        ))
+    }
+
+    /// The newest keys and versions. Only a folder without any state is new:
+    /// this record is always written before a catalog.
+    pub(crate) fn trust(&self) -> Result<Trust, String> {
+        match Trust::read(&self.dir, &self.pinned)? {
+            Some(trust) => Ok(trust),
+            None if !matches!(self.dir.join(ACCEPTED).try_exists(), Ok(false)) => {
+                Err("the record of trusted versions is missing".into())
             }
+            None => Ok(Trust::new(&self.pinned)),
         }
-
-        // The next replay needs every root since the pinned one.
-        let mut files = accepted.map(|a| a.files).unwrap_or_default();
-        files.retain(|path, _| path.ends_with(verify::ROOT));
-        files.extend(verified.files);
-        state::write(&self.dir, Accepted { checked, files })?;
-        Ok(Fresh::new(verified.snapshot, started))
     }
+}
 
-    /// Verifies saved files again, starting from the pinned root.
-    fn replay(&self, files: &verify::Files, known: &Path) -> Result<verify::Verified, String> {
-        verify::verify(&self.trust, known, Unsafe, |path, _| {
-            Ok(files.get(path).cloned())
-        })
-        .map_err(|e| format!("the saved catalog is not valid: {e}"))
+fn check_dates(snapshot: &Snapshot, now: SystemTime) -> Result<(), String> {
+    if snapshot.issued > now + MAX_CLOCK_ERROR {
+        return Err(CLOCK_BEHIND.into());
     }
+    if snapshot.expires <= now {
+        return Err("the catalog has expired".into());
+    }
+    if snapshot.issued >= snapshot.expires {
+        return Err("the catalog was issued after it expires".into());
+    }
+    if snapshot.expires > now + MAX_FRESHNESS {
+        let days = MAX_FRESHNESS.as_secs() / (24 * 60 * 60);
+        return Err(format!("the catalog is dated more than {days} days ahead"));
+    }
+    Ok(())
+}
+
+fn seconds(time: SystemTime) -> Result<u64, String> {
+    let time = time.duration_since(UNIX_EPOCH);
+    Ok(time.map_err(|_| CLOCK_BEHIND)?.as_secs())
 }
 
 /// A private folder for what `tough` writes while it works.

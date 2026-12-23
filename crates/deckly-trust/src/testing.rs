@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime};
 use tough::TargetName;
 use tough::editor::signed::SignedRole;
 use tough::key_source::KeySource;
+use tough::schema::decoded::{Decoded, Hex};
 use tough::schema::key::Key;
 use tough::schema::{
     DelegatedRole, DelegatedTargets, Delegations, Hashes, KeyHolder, Metafile, PathPattern,
@@ -81,6 +82,8 @@ pub struct Edition {
     /// Goes up with every publication, also when only the dates are renewed.
     pub revision: u64,
     pub issued: SystemTime,
+    /// How long this publication is current. The other documents stay valid
+    /// for longer, so that a renewal does not have to change them.
     pub expires: SystemTime,
     pub catalog: Vec<u8>,
 }
@@ -115,8 +118,14 @@ pub struct Authority {
     pub paths: Vec<String>,
     /// Whether the offline key also lists the catalog itself. It should not.
     pub targets_list_catalog: bool,
+    /// More roles after the publisher's, each with the files that it lists.
+    pub other_roles: Vec<(String, Vec<String>)>,
+    /// Leaves out what binds the documents to each other. It should not.
+    pub omit_hashes: bool,
     /// The clients that the next root claims to be for.
     pub environment: String,
+    /// When every document but the snapshot and timestamp expires.
+    expires: Time,
     issued: Vec<IssuedRoot>,
 }
 
@@ -141,7 +150,10 @@ impl Authority {
             publisher: TestKey::new()?,
             paths: vec![CATALOG_FILE.into()],
             targets_list_catalog: false,
+            other_roles: Vec::new(),
+            omit_hashes: false,
             environment: environment.into(),
+            expires: Time::now().checked_add(SignedDuration::from_hours(24 * 365))?,
             issued: Vec::new(),
         };
         authority.issue_root()?;
@@ -172,6 +184,8 @@ impl Authority {
     }
 
     /// Everything a host serves for one edition, except details and media.
+    /// The same version of a document always has the same bytes, unless its
+    /// content changed: that is what an intruder or a mistake could do.
     pub fn publish(&self, edition: &Edition) -> Result<Files> {
         let expires = Time::try_from(edition.expires)?;
         let version = NonZeroU64::new(edition.revision).ok_or("revision 0")?;
@@ -180,22 +194,25 @@ impl Authority {
         // The keys as they are now, which clients may not know.
         let holder = KeyHolder::Root(self.describe_root(offline.get())?);
 
+        let catalog_role = (CATALOG_ROLE.to_string(), self.paths.clone());
         let publisher = key_id(&self.publisher)?;
         let delegations = Delegations {
             keys: HashMap::from([(publisher.clone().into(), self.publisher.public())]),
-            roles: vec![DelegatedRole {
-                name: CATALOG_ROLE.into(),
-                keyids: vec![publisher.into()],
-                threshold: NonZeroU64::MIN,
-                paths: PathSet::Paths(
-                    self.paths
-                        .iter()
-                        .map(PathPattern::new)
-                        .collect::<std::result::Result<_, _>>()?,
-                ),
-                terminating: true,
-                targets: None,
-            }],
+            roles: [&catalog_role]
+                .into_iter()
+                .chain(&self.other_roles)
+                .map(|(name, paths)| {
+                    let paths = paths.iter().map(PathPattern::new);
+                    Ok(DelegatedRole {
+                        name: name.clone(),
+                        keyids: vec![publisher.clone().into()],
+                        threshold: NonZeroU64::MIN,
+                        paths: PathSet::Paths(paths.collect::<std::result::Result<_, _>>()?),
+                        terminating: true,
+                        targets: None,
+                    })
+                })
+                .collect::<Result<_>>()?,
         };
         let sha256 = deckly_catalog::sha256(&edition.catalog);
         let entry = Target {
@@ -210,47 +227,63 @@ impl Authority {
             )]),
             _extra: HashMap::new(),
         };
-        let mut targets = Targets::new(SPEC.into(), offline, far()?);
+        let mut targets = Targets::new(SPEC.into(), offline, self.expires);
         targets.delegations = Some(delegations.clone());
         if self.targets_list_catalog {
             targets.add_target(TargetName::new(CATALOG_FILE)?, entry.clone());
         }
-        let targets = sign(targets, holder.clone(), &self.targets)?;
+        let targets = Document::new(targets, holder.clone(), &self.targets)?;
+        let mut meta = HashMap::from([("targets.json".into(), self.describe(&targets))]);
+        let mut files = Files::from([
+            (format!("{sha256}.{CATALOG_FILE}"), edition.catalog.clone()),
+            targets.file(),
+        ]);
 
-        let mut catalog = Targets::new(SPEC.into(), generation, expires);
-        catalog.delegations = None;
-        catalog.add_target(TargetName::new(CATALOG_FILE)?, entry);
-        let catalog = DelegatedTargets {
-            name: CATALOG_ROLE.into(),
-            targets: catalog,
-        };
-        let catalog = sign(
-            catalog,
-            KeyHolder::Delegations(delegations),
-            &self.publisher,
-        )?;
+        let catalog = [CATALOG_FILE.to_string()];
+        let others = self
+            .other_roles
+            .iter()
+            .map(|(name, l)| (name, l.as_slice()));
+        for (name, listed) in [(&catalog_role.0, &catalog[..])].into_iter().chain(others) {
+            let mut role = Targets::new(SPEC.into(), generation, self.expires);
+            role.delegations = None;
+            for path in listed {
+                role.add_target(TargetName::new(path)?, entry.clone());
+            }
+            let role = DelegatedTargets {
+                name: name.clone(),
+                targets: role,
+            };
+            let holder = KeyHolder::Delegations(delegations.clone());
+            let role = Document::new(role, holder, &self.publisher)?;
+            meta.insert(format!("{name}.json"), self.describe(&role));
+            files.extend([role.file()]);
+        }
 
         let mut snapshot = Snapshot::new(SPEC.into(), version, expires);
-        snapshot.meta = HashMap::from([
-            ("targets.json".into(), describe(&targets)),
-            (format!("{CATALOG_ROLE}.json"), describe(&catalog)),
-        ]);
-        let snapshot = sign(snapshot, holder.clone(), &self.publisher)?;
+        snapshot.meta = meta;
+        let snapshot = Document::new(snapshot, holder.clone(), &self.publisher)?;
         let mut timestamp = Timestamp::new(SPEC.into(), version, expires);
-        timestamp.meta = HashMap::from([("snapshot.json".into(), describe(&snapshot))]);
-        let timestamp = sign(timestamp, holder, &self.publisher)?;
-
-        let mut files = Files::from([
-            file(&targets),
-            file(&catalog),
-            file(&snapshot),
-            file(&timestamp),
-            (format!("{sha256}.{CATALOG_FILE}"), edition.catalog.clone()),
-        ]);
+        timestamp.meta = HashMap::from([("snapshot.json".into(), self.describe(&snapshot))]);
+        let timestamp = Document::new(timestamp, holder, &self.publisher)?;
+        files.extend([snapshot.file(), timestamp.file()]);
         for (n, issued) in self.issued.iter().enumerate() {
             files.insert(format!("trust/{}.root.json", n + 1), issued.bytes.clone());
         }
         Ok(files)
+    }
+
+    fn describe(&self, document: &Document) -> Metafile {
+        let hashes = Hashes {
+            sha256: document.sha256.clone(),
+            _extra: HashMap::new(),
+        };
+        Metafile {
+            length: Some(document.bytes.len() as u64),
+            hashes: (!self.omit_hashes).then_some(hashes),
+            version: document.version,
+            _extra: HashMap::new(),
+        }
     }
 
     fn describe_root(&self, version: u64) -> Result<Root> {
@@ -265,7 +298,7 @@ impl Authority {
             spec_version: SPEC.into(),
             consistent_snapshot: true,
             version: NonZeroU64::new(version).ok_or("version 0")?,
-            expires: far()?,
+            expires: self.expires,
             keys: [&self.root, &self.targets, &self.publisher]
                 .into_iter()
                 .map(|key| Ok((key_id(key)?.into(), key.public())))
@@ -283,11 +316,6 @@ impl Authority {
 
 const SPEC: &str = "1.0.0";
 
-/// The offline documents outlive every edition.
-fn far() -> Result<Time> {
-    Ok(Time::now().checked_add(SignedDuration::from_hours(24 * 365))?)
-}
-
 fn key_id(key: &TestKey) -> Result<Vec<u8>> {
     Ok(key.public().key_id()?.into_vec())
 }
@@ -301,19 +329,30 @@ fn sign<T: Role + 'static>(role: T, holder: KeyHolder, key: &TestKey) -> Result<
         .block_on(signed)?)
 }
 
-fn describe<T: Role>(role: &SignedRole<T>) -> Metafile {
-    Metafile {
-        length: Some(*role.length()),
-        hashes: Some(Hashes {
-            sha256: role.sha256().to_vec().into(),
-            _extra: HashMap::new(),
-        }),
-        version: role.signed().signed.version(),
-        _extra: HashMap::new(),
-    }
+/// A signed document as it is published.
+struct Document {
+    name: String,
+    version: NonZeroU64,
+    sha256: Decoded<Hex>,
+    bytes: Vec<u8>,
 }
 
-fn file<T: Role>(role: &SignedRole<T>) -> (String, Vec<u8>) {
-    let name = role.signed().signed.filename(true);
-    (format!("trust/{name}"), role.buffer().clone())
+impl Document {
+    fn new<T: Role + 'static>(role: T, holder: KeyHolder, key: &TestKey) -> Result<Self> {
+        let name = role.filename(true);
+        let version = role.version();
+        // A `Value` sorts the fields, which `tough` has in random order.
+        let sorted = serde_json::to_value(sign(role, holder, key)?.signed())?;
+        let bytes = serde_json::to_vec_pretty(&sorted)?;
+        Ok(Self {
+            name,
+            version,
+            sha256: serde_json::from_value(deckly_catalog::sha256(&bytes).into())?,
+            bytes,
+        })
+    }
+
+    fn file(&self) -> (String, Vec<u8>) {
+        (format!("trust/{}", self.name), self.bytes.clone())
+    }
 }

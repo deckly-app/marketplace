@@ -44,6 +44,11 @@ fn clock() -> SystemTime {
     SystemTime::now() + ahead - behind
 }
 
+/// The host's answer: a file to read, or that there is none.
+pub fn serve<'a>(host: &'a Files, path: &str) -> Option<&'a [u8]> {
+    host.get(path).map(Vec::as_slice)
+}
+
 pub struct Client {
     pub dir: TempDir,
     root: Vec<u8>,
@@ -67,7 +72,7 @@ impl Client {
     }
 
     pub fn refresh(&self, host: &Files) -> Result<Fresh, String> {
-        self.store().refresh(|path, _| Ok(host.get(path).cloned()))
+        self.store().refresh(|path| Ok(serve(host, path)))
     }
 
     /// What can be browsed without a host.

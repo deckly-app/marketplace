@@ -20,7 +20,7 @@ tests: the plugins, publishers and packages in it do not exist.
 
 ## Try it
 
-Needs Rust 1.95 or newer and a C compiler, on Windows x64 also NASM.
+Needs Rust 1.95 or newer and a C compiler.
 
 ```sh
 cargo run -- validate fixtures/registry

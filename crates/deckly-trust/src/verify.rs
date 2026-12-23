@@ -6,10 +6,11 @@ use deckly_catalog::limits::MAX_CATALOG_BYTES;
 use deckly_catalog::{CATALOG_FILE, Catalog};
 use jiff::Timestamp as Time;
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
-use tough::schema::{PathPattern, PathSet, RoleType, Root, Signed};
+use tough::schema::{PathPattern, PathSet};
 use tough::{
     Bytes, ExpirationEnforcement, IntoVec, Limits, RepositoryLoader, TargetName, Transport,
     TransportError, TransportErrorKind, TransportStream,
@@ -18,30 +19,20 @@ use url::Url;
 
 /// Largest signed document around the catalog.
 pub const MAX_METADATA_BYTES: u64 = 64 * 1024;
-/// Roots that can follow the pinned one.
-pub const MAX_ROOT_UPDATES: u64 = 256;
+/// Documents of one snapshot, without roots. `tough` loads every role that
+/// is delegated, and their number is not limited by their size.
+pub const MAX_DOCUMENTS: usize = 16;
+/// Roots that can follow the pinned one, in all refreshes together.
+pub const MAX_ROOTS: usize = 256;
 
 /// `tough` works with addresses. This one only marks our relative paths.
 const BASE: &str = "https://catalog.invalid/";
-const TRUST: &str = "trust/";
+pub const TRUST: &str = "trust/";
 /// The end of a root's path, after its version.
-pub const ROOT: &str = ".root.json";
+const ROOT: &str = ".root.json";
 
 /// Files by their path relative to the catalog's base address.
 pub type Files = BTreeMap<String, Vec<u8>>;
-
-/// The verified files, with what they say.
-pub struct Verified {
-    pub snapshot: Snapshot,
-    /// The newest root, which the next check starts from.
-    pub root: TrustRoot,
-    /// The root replaced the keys that say what is current. What they said
-    /// before no longer counts, so that the owner can recover from a thief
-    /// who used up the generation numbers.
-    pub signer_replaced: bool,
-    /// Every file that was loaded, unchanged.
-    pub files: Files,
-}
 
 /// A file the worker thread needs, and where to send it.
 struct Request {
@@ -49,16 +40,41 @@ struct Request {
     reply: mpsc::Sender<Result<Option<Vec<u8>>, String>>,
 }
 
-/// Verifies the snapshot behind `fetch`, starting from `root`. The folder
-/// `known` has what `tough` remembers of the snapshot before.
+/// The path of the root after `root`.
+pub fn next_root(root: &TrustRoot) -> String {
+    format!("{TRUST}{}{ROOT}", root.next_version())
+}
+
+/// Reads a file, but never more than what is allowed for its path.
+pub fn read_limited(path: &str, source: impl Read) -> Result<Vec<u8>, String> {
+    let max = if path.starts_with(TRUST) {
+        MAX_METADATA_BYTES
+    } else {
+        MAX_CATALOG_BYTES
+    };
+    let mut bytes = Vec::new();
+    source
+        .take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max {
+        return Err(format!("it is larger than {max} bytes"));
+    }
+    Ok(bytes)
+}
+
+/// Verifies the snapshot behind `fetch` with `root`, which has to be the
+/// newest one. The folder `known` has the documents that it has to follow,
+/// and gets those that were verified, also when a later one fails. Returns
+/// every file that was loaded, unchanged.
 pub fn verify<F>(
     root: &TrustRoot,
     known: &Path,
     expiry: ExpirationEnforcement,
     mut fetch: F,
-) -> Result<Verified, String>
+) -> Result<(Snapshot, Files), String>
 where
-    F: FnMut(&str, u64) -> Result<Option<Vec<u8>>, String>,
+    F: FnMut(&str) -> Result<Option<Vec<u8>>, String>,
 {
     let (requests, incoming) = mpsc::channel();
     // `tough` is asynchronous and keeps its transport, while `fetch` may
@@ -73,52 +89,31 @@ where
         let mut files = Files::new();
         let mut failed = None;
         for Request { path, reply } in incoming {
-            let max = limit(&path);
-            let result = fetch(&path, max).and_then(|file| match file {
-                Some(bytes) if bytes.len() as u64 > max => {
-                    Err(format!("it is larger than {max} bytes"))
+            // The caller has already looked for newer roots.
+            let result = if path.ends_with(ROOT) {
+                Ok(None)
+            } else {
+                let result = if path.starts_with(TRUST) && files.len() >= MAX_DOCUMENTS {
+                    Err(format!("more than {MAX_DOCUMENTS} documents"))
+                } else {
+                    fetch(&path)
+                };
+                match &result {
+                    Ok(Some(bytes)) => drop(files.insert(path, bytes.clone())),
+                    Ok(None) => failed = Some(format!("{path}: not found")),
+                    Err(e) => failed = Some(format!("{path}: {e}")),
                 }
-                file => Ok(file),
-            });
-            match &result {
-                Ok(Some(bytes)) => drop(files.insert(path, bytes.clone())),
-                // The newest root is the one without a next one.
-                Ok(None) if path.ends_with(ROOT) => {}
-                Ok(None) => failed = Some(format!("{path}: not found")),
-                Err(e) => failed = Some(format!("{path}: {e}")),
-            }
+                result
+            };
             // The worker is gone only when it has failed.
             let _ = reply.send(result);
         }
-        let (snapshot, newest) = worker
+        let snapshot = worker
             .join()
             .map_err(|_| "the verification stopped unexpectedly".to_string())?
             .map_err(|e| failed.unwrap_or(e))?;
-        let path = format!("{TRUST}{}{ROOT}", newest.version);
-        let keys = |root: &Root| {
-            [RoleType::Timestamp, RoleType::Snapshot]
-                .map(|role| root.keys(role).cloned().collect::<Vec<_>>())
-        };
-        let before: Signed<Root> =
-            serde_json::from_slice(&root.bytes).map_err(|e| e.to_string())?;
-        Ok(Verified {
-            snapshot,
-            root: TrustRoot {
-                environment: root.environment,
-                bytes: files.get(&path).unwrap_or(&root.bytes).clone(),
-            },
-            signer_replaced: keys(&before.signed) != keys(&newest),
-            files,
-        })
+        Ok((snapshot, files))
     })
-}
-
-fn limit(path: &str) -> u64 {
-    if path.starts_with(TRUST) {
-        MAX_METADATA_BYTES
-    } else {
-        MAX_CATALOG_BYTES
-    }
 }
 
 async fn load(
@@ -126,10 +121,10 @@ async fn load(
     known: &Path,
     expiry: ExpirationEnforcement,
     requests: Requests,
-) -> Result<(Snapshot, Root), String> {
+) -> Result<Snapshot, String> {
     let base = Url::parse(BASE).map_err(|e| e.to_string())?;
     let trust = base.join(TRUST).map_err(|e| e.to_string())?;
-    let repository = RepositoryLoader::new(&root.bytes, trust, base)
+    let repository = RepositoryLoader::new(&root.bytes(), trust, base)
         .transport(requests)
         .datastore(known)
         .expiration_enforcement(expiry)
@@ -138,21 +133,36 @@ async fn load(
             max_targets_size: MAX_METADATA_BYTES,
             max_timestamp_size: MAX_METADATA_BYTES,
             max_snapshot_size: MAX_METADATA_BYTES,
-            max_root_updates: MAX_ROOT_UPDATES,
+            max_root_updates: 1,
         })
         .load()
         .await
         .map_err(describe)?;
-    let newest = &repository.root().signed;
-    root.environment.check(newest)?;
+
+    // A version stands for one content only because of the hashes. TUF leaves
+    // them out if the host can be trusted with that.
+    let listed = [
+        &repository.timestamp().signed.meta,
+        &repository.snapshot().signed.meta,
+    ];
+    if let Some((name, _)) = listed
+        .into_iter()
+        .flatten()
+        .find(|(_, meta)| meta.hashes.is_none())
+    {
+        return Err(format!("{name} is listed with no hash"));
+    }
 
     let targets = &repository.targets().signed;
-    let role = targets
+    let publishers: Vec<_> = targets
         .delegations
         .iter()
         .flat_map(|d| &d.roles)
-        .find(|role| role.name == CATALOG_ROLE)
-        .ok_or("no publisher may sign the catalog")?;
+        .filter(|role| role.name == CATALOG_ROLE)
+        .collect();
+    let [role] = publishers.as_slice() else {
+        return Err("there has to be exactly one publisher of the catalog".into());
+    };
     let only_catalog = matches!(&role.paths, PathSet::Paths(paths)
         if paths.iter().map(PathPattern::value).eq([CATALOG_FILE]));
     if !only_catalog {
@@ -168,11 +178,8 @@ async fn load(
         .targets
         .get(&name)
         .ok_or("the publisher did not sign a catalog")?;
-    // `tough` looks in the other roles too, which have no say in this.
-    if !targets
-        .find_target(&name, false)
-        .is_ok_and(|found| std::ptr::eq(found, entry))
-    {
+    // `tough` takes the first role that lists it, whichever that is.
+    if targets.targets_iter().filter(|(n, _)| **n == name).count() != 1 {
         return Err("the catalog is also signed by another role".into());
     }
     let issued: Time = entry
@@ -190,21 +197,20 @@ async fn load(
         .await
         .map_err(describe)?;
     let expires = [
-        newest.expires,
+        repository.root().signed.expires,
         targets.expires,
         publisher.signed.expires,
         repository.snapshot().signed.expires,
     ]
     .into_iter()
     .fold(repository.timestamp().signed.expires, Time::min);
-    let snapshot = Snapshot {
+    Ok(Snapshot {
         catalog: Catalog::parse(&bytes)?,
         bytes,
         generation: publisher.signed.version.get(),
         issued: issued.into(),
         expires: expires.into(),
-    };
-    Ok((snapshot, newest.clone()))
+    })
 }
 
 /// A short message without the address that only we use.

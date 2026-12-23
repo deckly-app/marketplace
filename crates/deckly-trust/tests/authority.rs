@@ -145,3 +145,86 @@ fn a_replaced_signer_is_followed_and_the_old_one_refused() {
         assert_eq!(client.cached().bytes(), fixture());
     }
 }
+
+/// A host can keep the rest of the refresh from finishing. The new root
+/// counts all the same, or the old signer could go on.
+#[test]
+fn a_replaced_signer_is_remembered_when_the_refresh_fails() {
+    let mut authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let first = authority.publish(&edition(1, &fixture())).unwrap();
+    client.refresh(&first).unwrap();
+    let old = authority.clone();
+
+    authority.publisher = TestKey::new().unwrap();
+    authority.issue_root().unwrap();
+    let second = authority.publish(&edition(2, &empty())).unwrap();
+    let mut partial = second.clone();
+    partial.remove("trust/timestamp.json");
+    client.refuses(&partial, "timestamp.json: not found");
+
+    let stolen = old.publish(&edition(3, &empty())).unwrap();
+    client.refuses(&stolen, "ignature");
+    assert_eq!(client.cached().bytes(), fixture());
+    client.refresh(&second).unwrap();
+    assert_eq!(client.cached().generation(), 2);
+}
+
+/// Another window of Deckly may have loaded the newer catalog.
+#[test]
+fn a_newer_catalog_ends_older_authorizations() {
+    let authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let first = authority.publish(&edition(1, &fixture())).unwrap();
+    let fresh = client.refresh(&first).unwrap();
+    let offer = fresh.snapshot().catalog().search("sky", &host()).remove(0);
+    let authorization = fresh.authorize(&offer).unwrap();
+    // Checking again without news changes nothing.
+    client.refresh(&first).unwrap();
+    authorization.check().unwrap();
+
+    let second = authority.publish(&edition(2, &empty())).unwrap();
+    client.refresh(&second).unwrap();
+    let error = authorization.check().unwrap_err();
+    assert!(error.contains("newer catalog"), "{error}");
+    let error = fresh.authorize(&offer).unwrap_err();
+    assert!(error.contains("newer catalog"), "{error}");
+}
+
+/// Also when the newer catalog itself did not arrive: what is known to be
+/// replaced is not current.
+#[test]
+fn a_replaced_signer_ends_older_authorizations() {
+    let mut authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let first = authority.publish(&edition(1, &fixture())).unwrap();
+    let fresh = client.refresh(&first).unwrap();
+    let offer = fresh.snapshot().catalog().search("sky", &host()).remove(0);
+    let authorization = fresh.authorize(&offer).unwrap();
+
+    authority.publisher = TestKey::new().unwrap();
+    authority.issue_root().unwrap();
+    let mut partial = authority.publish(&edition(1, &fixture())).unwrap();
+    partial.remove("trust/timestamp.json");
+    client.refuses(&partial, "not found");
+    assert!(authorization.check().is_err());
+    assert!(fresh.authorize(&offer).is_err());
+}
+
+#[test]
+fn an_expired_authorization_does_not_come_back() {
+    let authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let files = authority.publish(&edition(1, &fixture())).unwrap();
+    let fresh = client.refresh(&files).unwrap();
+    let offer = fresh.snapshot().catalog().search("sky", &host()).remove(0);
+    let authorization = fresh.authorize(&offer).unwrap();
+    let other = authorization.clone();
+
+    set_clock_ahead(2 * DAY);
+    assert!(authorization.check().unwrap_err().contains("expired"));
+    set_clock_ahead(Duration::ZERO);
+    assert!(authorization.check().unwrap_err().contains("expired"));
+    assert!(other.check().unwrap_err().contains("expired"));
+    assert!(fresh.authorize(&offer).unwrap_err().contains("expired"));
+}

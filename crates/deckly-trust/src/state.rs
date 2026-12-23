@@ -1,43 +1,37 @@
-//! The accepted snapshot on disk: one file that is replaced as a whole.
-//!
-//! It has the signed files as they came. Nothing in it is trusted when it is
-//! read: they are verified again, starting from the pinned root.
+//! Files in the store's folder. Each one is replaced as a whole.
 
-use crate::verify::{Files, MAX_METADATA_BYTES, MAX_ROOT_UPDATES};
+use crate::verify::{MAX_DOCUMENTS, MAX_METADATA_BYTES, MAX_ROOTS};
 use deckly_catalog::limits::MAX_CATALOG_BYTES;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 
-const FILE: &str = "accepted.json";
-const PARTIAL: &str = "accepted.json.partial";
 const LOCK: &str = "refresh.lock";
 const FORMAT: u32 = 1;
 /// The largest catalog and documents. JSON text at most doubles in a string:
 /// only its quotes, backslashes and line breaks are escaped.
 const MAX_BYTES: u64 =
-    2 * (MAX_CATALOG_BYTES + (MAX_ROOT_UPDATES + 4) * MAX_METADATA_BYTES) + 1024 * 1024;
+    2 * (MAX_CATALOG_BYTES + (MAX_ROOTS + MAX_DOCUMENTS) as u64 * MAX_METADATA_BYTES) + 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
-struct State {
+struct Envelope<T> {
     format: u32,
-    checked: u64,
-    files: BTreeMap<String, String>,
-}
-
-/// The accepted snapshot.
-pub struct Accepted {
-    /// When it was last checked with its host, in seconds since 1970.
-    pub checked: u64,
-    pub files: Files,
+    content: T,
 }
 
 /// Keeps other refreshes out while the returned file is open.
 pub fn lock(dir: &Path) -> Result<File, String> {
-    let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
-    fs::create_dir_all(dir).map_err(fail)?;
+    let fail = |e: io::Error| format!("{}: {e}", dir.display());
+    if !dir.is_dir() {
+        fs::create_dir_all(dir).map_err(fail)?;
+        // Without this folder everything starts anew, so make it last too.
+        // Not every parent can be opened, and the refresh works without.
+        if let Some(parent) = dir.parent().filter(|_| cfg!(unix)) {
+            let _ = File::open(parent).and_then(|parent| parent.sync_all());
+        }
+    }
     let file = File::options()
         .create(true)
         .truncate(false)
@@ -51,10 +45,11 @@ pub fn lock(dir: &Path) -> Result<File, String> {
     }
 }
 
-/// The accepted snapshot, or none before the first one.
-pub fn read(dir: &Path) -> Result<Option<Accepted>, String> {
-    let fail = |e: String| format!("the saved catalog cannot be read: {e}");
-    let file = match File::open(dir.join(FILE)) {
+/// The content of a file, or none if there is no such file. `what` is its
+/// name in messages.
+pub fn read<T: DeserializeOwned>(dir: &Path, file: &str, what: &str) -> Result<Option<T>, String> {
+    let fail = |e: String| format!("{what} cannot be read: {e}");
+    let file = match File::open(dir.join(file)) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(fail(e.to_string())),
@@ -66,55 +61,44 @@ pub fn read(dir: &Path) -> Result<Option<Accepted>, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(fail("it is too large".into()));
     }
-    let state: State = serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))?;
-    if state.format != FORMAT {
-        return Err(fail(format!("format {} is not supported", state.format)));
+    let envelope: Envelope<T> = serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))?;
+    if envelope.format != FORMAT {
+        return Err(fail(format!("format {} is not supported", envelope.format)));
     }
-    let files = state.files.into_iter();
-    Ok(Some(Accepted {
-        checked: state.checked,
-        files: files.map(|(k, v)| (k, v.into_bytes())).collect(),
-    }))
+    Ok(Some(envelope.content))
 }
 
-/// Replaces the accepted snapshot, or leaves it as it was. Only when the very
-/// last step fails is the new one in place despite the error.
-pub fn write(dir: &Path, accepted: Accepted) -> Result<(), String> {
-    let fail = |e: String| format!("the catalog cannot be saved: {e}");
-    let files = accepted
-        .files
-        .into_iter()
-        .map(|(path, bytes)| Ok((path, String::from_utf8(bytes)?)))
-        .collect::<Result<_, std::string::FromUtf8Error>>()
-        .map_err(|e| fail(e.to_string()))?;
-    let state = State {
+/// Replaces a file. After an error it is as it was.
+pub fn write<T: Serialize>(dir: &Path, file: &str, what: &str, content: &T) -> Result<(), String> {
+    let fail = |e: String| format!("{what} cannot be saved: {e}");
+    let envelope = Envelope {
         format: FORMAT,
-        checked: accepted.checked,
-        files,
+        content,
     };
-    let bytes = serde_json::to_vec(&state).map_err(|e| fail(e.to_string()))?;
+    let bytes = serde_json::to_vec(&envelope).map_err(|e| fail(e.to_string()))?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(fail("it is too large".into()));
     }
-    let partial = dir.join(PARTIAL);
+    let partial = dir.join(format!("{file}.partial"));
     let result = File::create(&partial)
         .and_then(|mut file| {
             file.write_all(&bytes)?;
             file.sync_all()
         })
-        .and_then(|()| fs::rename(&partial, dir.join(FILE)))
-        .and_then(|()| sync(dir));
+        .and_then(|()| fs::rename(&partial, dir.join(file)));
     result.map_err(|e| {
         let _ = fs::remove_file(&partial);
         fail(e.to_string())
     })
 }
 
-/// Makes the new name last through a power failure.
-fn sync(dir: &Path) -> std::io::Result<()> {
-    // Windows cannot open a folder as a file; NTFS journals the rename.
-    if cfg!(unix) {
-        File::open(dir)?.sync_all()?;
+/// Makes the last [`write`] last through a power failure.
+pub fn sync(dir: &Path, file: &str) -> io::Result<()> {
+    if cfg!(windows) {
+        // Windows has no documented way to flush a rename. This is the most
+        // that it offers without unsafe code: flush the file by its new name.
+        File::options().write(true).open(dir.join(file))?.sync_all()
+    } else {
+        File::open(dir)?.sync_all()
     }
-    Ok(())
 }

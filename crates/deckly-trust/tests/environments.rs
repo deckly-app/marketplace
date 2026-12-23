@@ -70,9 +70,29 @@ fn another_authority_is_refused_and_so_is_its_saved_catalog() {
     );
     let error = mixed.cached().unwrap_err();
     assert!(error.contains("the saved catalog is not valid"), "{error}");
-    let error = mixed
-        .refresh(|path, _| Ok(foreign.get(path).cloned()))
-        .unwrap_err();
-    assert!(error.contains("the saved catalog is not valid"), "{error}");
+    let before = client.cached();
+    let error = mixed.refresh(|path| Ok(serve(&foreign, path))).unwrap_err();
+    assert!(
+        error.contains("the record of trusted versions is not valid"),
+        "{error}"
+    );
+    assert_eq!(client.cached().bytes(), before.bytes());
+}
+
+/// Not even for one version on the way to a root that fits again.
+#[test]
+fn every_root_on_the_way_is_for_the_same_environment() {
+    let mut authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let host = authority.publish(&edition(1, &fixture())).unwrap();
+    client.refresh(&host).unwrap();
+
+    authority.environment = "production".into();
+    authority.issue_root().unwrap();
+    authority.environment = "test".into();
+    authority.issue_root().unwrap();
+    let host = authority.publish(&edition(2, &empty())).unwrap();
+    client.refuses(&host, "not a test root");
+    Client::new(&authority).refuses(&host, "not a test root");
     assert_eq!(client.cached().generation(), 1);
 }

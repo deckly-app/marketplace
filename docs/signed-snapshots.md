@@ -43,26 +43,40 @@ Deckly's additions to the TUF documents:
 - `custom.issued` in the entry of `catalog.json`: an RFC 3339 time.
 - The **generation** is the version of the `catalog-publisher` document. It
   goes up with every new catalog. Renewing the dates raises the versions of
-  snapshot and timestamp only.
+  snapshot and timestamp only, so all other documents must be valid for
+  longer than those two.
+
+A number is used once, also when clients refused what it was used for. The
+snapshot and timestamp must have the hash of every document they list; in TUF
+that is optional.
 
 ## What is accepted
 
-A client pins the first root and follows it: each later root has to be signed
-by the one before. It then refuses a snapshot when any of these is true:
+A client pins the first root and follows it: each later root has to be the
+next version, signed by the one before, and for the same environment. It then
+refuses a snapshot when any of these is true:
 
-- A signature, hash, size or version does not match, or a file is missing.
-- A document has expired, or claims to be current for more than 30 days.
-- A version is lower than the accepted one, or the same generation has other
-  bytes.
-- The delegation covers more than `catalog.json`, or another role lists it.
-- The root is for another environment, or does not ask for consistent
-  snapshots.
+- A signature, hash or version does not match, or a file is missing.
+- A document has expired, also when that happens while the rest loads.
+- All documents together would stay current for more than 30 days from now.
+- The catalog was issued after it expires.
+- A version is lower than one that was seen before, or has other content.
+- There is not exactly one `catalog-publisher`, its delegation covers more
+  than `catalog.json`, or another role lists that file too.
+- The root does not ask for consistent snapshots.
 - The computer's clock is before the last successful check, or more than ten
   minutes before the issue time.
 - `Catalog::parse` refuses the catalog.
 
-A document has at most 64 KiB, a catalog 16 MiB, and 256 roots can follow the
-pinned one.
+The 30 days are about the first document to expire, counted from the check.
+They limit how long a host can withhold news. They do not limit a single
+document, or the time since the catalog was issued: an unchanged catalog can
+be renewed for years.
+
+A document has at most 64 KiB, a catalog 16 MiB. A snapshot has at most 16
+documents, and 256 roots can follow the pinned one, counted over all
+refreshes. The client itself stops reading a file at its limit. The sizes in
+the signed documents are upper bounds, as in TUF; the hashes fix the content.
 
 When a root replaces the snapshot or timestamp key, versions may start again.
 Otherwise a thief who signed the highest possible version would lock out the
@@ -70,15 +84,54 @@ new signer. The old key is refused from then on.
 
 ## What is remembered
 
-`accepted.json` in the store's folder has the signed files as they came and
-the time of the last check. It is written next to the old file and renamed.
-A client that cannot write it does not accept the snapshot.
+The store's folder has two files. Each is written next to the old one and
+renamed, so it is always complete.
 
-Reading it verifies everything again from the pinned root, without the dates.
-A damaged file is an error, not a fresh start: a client that forgot its
-versions would accept an older snapshot. Deleting the folder does forget them.
-This protects against a bad host or network, not against programs that can
-change the user's files.
+| File | Content | Without it |
+| --- | --- | --- |
+| `trust.json` | All roots since the pinned one, the newest timestamp and snapshot documents, the time of the last successful check | Nothing is accepted |
+| `accepted.json` | The last accepted snapshot, with its roots and signed files as they came | Nothing can be browsed until the next refresh |
+
+`trust.json` changes as soon as something is verified. A new root is saved
+before anything else is loaded, and a timestamp or snapshot counts even if the
+refresh fails after it. So a host cannot bring back a replaced key or an older
+version by breaking off a refresh. `accepted.json` changes last, only when
+everything is right, and an error means that it did not change.
+
+Reading either file verifies it again from the pinned root, without the dates.
+`accepted.json` does not need the other file: browsing goes on when
+`trust.json` is damaged or lost.
+
+## What allows an install
+
+A saved snapshot never does. The result of a refresh does, and what it
+authorized, until the first of these:
+
+- Its first document expires. This is final, also if the clock is set back.
+- The store learns of a newer root, timestamp or snapshot. This includes a
+  refresh by another process, and one that failed after it saw them.
+- `trust.json` is damaged or lost.
+
+## What this does not protect against
+
+- **Losing both files.** An empty folder is a first start: versions and
+  replaced keys are forgotten, back to the pinned root. The same goes for
+  losing `trust.json` before a first catalog was accepted. A damaged `trust.json`,
+  or one that is missing next to `accepted.json`, is an error instead. The only
+  way out of that error is to delete the folder, so it has to be the user's
+  decision.
+- **Programs that can change the user's files.** They can put an older copy
+  of both files back, or change the version numbers.
+- **A host that withholds news.** It can repeat the last publication until
+  that expires, and a client cannot tell.
+- **A wrong clock.** The clock is compared with the last successful check. If
+  it is set back to a time after that, a refresh does not notice.
+- **A power failure on Windows.** File contents are flushed before a rename,
+  but Windows documents no way to flush the rename itself. The client flushes
+  the renamed file, which is the most it can do without unsafe code. If the
+  rename is lost all the same, the previous complete file is back, and with it
+  the previous versions. This was not tested, on any system.
+- **An install that has already begun.** A check answers for that moment.
 
 ## Test and production
 

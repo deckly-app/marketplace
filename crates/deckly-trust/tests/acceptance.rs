@@ -81,7 +81,10 @@ fn a_generation_never_gets_another_catalog() {
     let mut replaced = edition(1, &empty());
     replaced.revision = 2;
     let host = authority.publish(&replaced).unwrap();
-    client.refuses(&host, "generation 1 was replaced");
+    client.refuses(
+        &host,
+        "1.catalog-publisher.json was changed without a new version",
+    );
     assert_eq!(client.cached().bytes(), fixture());
 }
 
@@ -184,6 +187,8 @@ fn a_snapshot_cannot_claim_to_stay_current_for_long() {
         &authority.publish(&long).unwrap(),
         "more than 30 days ahead",
     );
+    // It was refused, but its number is used.
+    long.revision = 3;
     long.expires = long.issued + 29 * DAY;
     client.refresh(&authority.publish(&long).unwrap()).unwrap();
 }
@@ -197,13 +202,126 @@ fn a_wrong_clock_is_noticed() {
     let host = authority.publish(&future).unwrap();
     client.refuses(&host, "clock");
 
-    let host = authority.publish(&edition(2, &empty())).unwrap();
+    let host = authority.publish(&edition(3, &empty())).unwrap();
     set_clock_ahead(HOUR);
     client.refresh(&host).unwrap();
     set_clock_ahead(HOUR / 2);
     client.refuses(&host, "clock");
     // Browsing goes on.
-    assert_eq!(client.cached().generation(), 2);
+    assert_eq!(client.cached().generation(), 3);
     set_clock_ahead(2 * HOUR);
     client.refresh(&host).unwrap();
+}
+
+/// Two answers to "what is current" with the same number: only the first one
+/// counts, whichever has the later date.
+#[test]
+fn a_revision_never_gets_other_content() {
+    let authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let first = edition(1, &fixture());
+    client.refresh(&authority.publish(&first).unwrap()).unwrap();
+
+    let mut other = edition(2, &empty());
+    other.revision = 1;
+    let mut longer = first.clone();
+    longer.expires += DAY;
+    let mut shorter = first.clone();
+    shorter.expires -= HOUR;
+    for changed in [other, longer, shorter] {
+        let host = authority.publish(&changed).unwrap();
+        client.refuses(&host, "without a new version");
+        assert_eq!(client.cached().bytes(), fixture());
+    }
+    client.refresh(&authority.publish(&first).unwrap()).unwrap();
+}
+
+/// A host keeps these files for good, so signing again must not change them.
+#[test]
+fn a_renewal_changes_no_published_file() {
+    let authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let mut renewed = edition(1, &fixture());
+    let mut host = authority.publish(&renewed).unwrap();
+    client.refresh(&host).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    renewed.revision = 2;
+    renewed.expires += DAY;
+    for (path, bytes) in authority.publish(&renewed).unwrap() {
+        let before = host.insert(path.clone(), bytes.clone());
+        if path != "trust/timestamp.json" {
+            assert!(before.is_none_or(|b| b == bytes), "{path} changed");
+        }
+    }
+    let fresh = client.refresh(&host).unwrap();
+    assert_eq!(fresh.snapshot().generation(), 1);
+}
+
+#[test]
+fn dates_that_contradict_each_other_are_refused() {
+    let (authority, client) = started();
+    // Within what a clock may be wrong, but issued after it has expired.
+    let mut odd = edition(2, &empty());
+    odd.issued += HOUR / 10;
+    odd.expires = odd.issued - HOUR / 20;
+    let host = authority.publish(&odd).unwrap();
+    client.refuses(&host, "issued after");
+    assert_eq!(client.cached().generation(), 1);
+}
+
+/// Wherever the other role stands: `tough` would take the first one.
+#[test]
+fn a_catalog_that_a_later_role_lists_too_is_refused() {
+    let (authority, client) = started();
+    let mut both = authority.clone();
+    both.issue_root().unwrap();
+    let mut beside = both.clone();
+    both.other_roles = vec![("other".into(), vec!["catalog.json".into()])];
+    let host = both.publish(&edition(2, &empty())).unwrap();
+    client.refuses(&host, "also signed by another role");
+    assert_eq!(client.cached().generation(), 1);
+
+    // Another role with its own files does no harm.
+    beside.issue_root().unwrap();
+    beside.other_roles = vec![("other".into(), vec!["revocations.json".into()])];
+    let host = beside.publish(&edition(3, &empty())).unwrap();
+    client.refresh(&host).unwrap();
+}
+
+#[test]
+fn a_second_role_with_the_publishers_name_is_refused() {
+    let (mut authority, client) = started();
+    authority.issue_root().unwrap();
+    authority.other_roles = vec![("catalog-publisher".into(), vec!["catalog.json".into()])];
+    let host = authority.publish(&edition(2, &empty())).unwrap();
+    client.refuses(&host, "exactly one publisher");
+    assert_eq!(client.cached().generation(), 1);
+}
+
+/// Without hashes, a version could have several contents.
+#[test]
+fn documents_that_are_not_bound_by_a_hash_are_refused() {
+    let (mut authority, client) = started();
+    authority.omit_hashes = true;
+    let host = authority.publish(&edition(2, &empty())).unwrap();
+    client.refuses(&host, "no hash");
+    assert_eq!(client.cached().generation(), 1);
+}
+
+/// Every one of them is small, but there must not be thousands.
+#[test]
+fn a_snapshot_has_a_limited_number_of_documents() {
+    let (mut authority, client) = started();
+    let role = |n: usize| (format!("role-{n}"), vec![format!("{n}.json")]);
+    authority.issue_root().unwrap();
+    // With the timestamp, snapshot, targets and publisher: 16.
+    authority.other_roles = (0..12).map(role).collect();
+    let host = authority.publish(&edition(2, &empty())).unwrap();
+    client.refresh(&host).unwrap();
+
+    authority.issue_root().unwrap();
+    authority.other_roles = (0..13).map(role).collect();
+    let host = authority.publish(&edition(3, &fixture())).unwrap();
+    client.refuses(&host, "more than 16 documents");
+    assert_eq!(client.cached().generation(), 2);
 }

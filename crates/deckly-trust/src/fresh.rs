@@ -1,7 +1,10 @@
 //! What a snapshot that was just checked with its host allows.
 
-use crate::Snapshot;
+use crate::trust::Position;
+use crate::{Snapshot, Store};
 use deckly_catalog::{Offer, Package, Publisher, Release};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime};
 
 /// A snapshot that was checked with its host in this run of the program.
@@ -15,11 +18,19 @@ pub struct Fresh {
 }
 
 impl Fresh {
-    pub(crate) fn new(snapshot: Snapshot, started: Started) -> Self {
+    pub(crate) fn new(
+        snapshot: Snapshot,
+        started: Started,
+        store: Store,
+        position: Position,
+    ) -> Self {
         Self {
             validity: Validity {
                 started,
                 expires: snapshot.expires,
+                expired: Arc::default(),
+                store,
+                position,
             },
             snapshot,
         }
@@ -30,8 +41,9 @@ impl Fresh {
     }
 
     /// Allows a new install or update of `offer`, which may come from an
-    /// older snapshot. An error when this one has expired, or no longer
-    /// lists exactly that release and package from the same publisher.
+    /// older snapshot. An error when this one has expired or was replaced,
+    /// or does not list exactly that release and package from the same
+    /// publisher.
     pub fn authorize(&self, offer: &Offer) -> Result<Authorization, String> {
         self.validity.check()?;
         let listing = self.snapshot.catalog.listings.iter().find(|listing| {
@@ -60,8 +72,9 @@ impl Fresh {
     }
 }
 
-/// Permission to install one package, until its snapshot expires. It says
-/// nothing about the downloaded file: compare that with [`Self::package`].
+/// Permission to install one package, until its snapshot expires or a newer
+/// one is known. It says nothing about the downloaded file: compare that with
+/// [`Self::package`].
 #[derive(Clone, Debug)]
 pub struct Authorization {
     plugin: String,
@@ -73,7 +86,9 @@ pub struct Authorization {
 
 impl Authorization {
     /// Whether it still holds. Ask again right before the installed plugin
-    /// is changed, since a download can take longer than what was left.
+    /// is changed. A download can take longer than what was left, and another
+    /// refresh, also by another process, can bring a newer catalog. In that
+    /// case the newest [`Fresh`] may allow the same offer again.
     pub fn check(&self) -> Result<(), String> {
         self.validity.check()
     }
@@ -105,12 +120,18 @@ pub(crate) struct Started {
 }
 
 impl Started {
-    pub fn now(clock: fn() -> SystemTime) -> Self {
+    pub fn new(clock: fn() -> SystemTime) -> Self {
         Self {
             clock,
             time: clock(),
             running: Instant::now(),
         }
+    }
+
+    /// The time now. Setting the clock back does not gain time. The running
+    /// time alone is not enough: on some systems it stops during sleep.
+    pub fn now(&self) -> SystemTime {
+        (self.clock)().max(self.time + self.running.elapsed())
     }
 }
 
@@ -118,18 +139,25 @@ impl Started {
 struct Validity {
     started: Started,
     expires: SystemTime,
+    /// Expiry is final, also if the clock is set back afterwards. Shared by
+    /// everything that came from the same refresh.
+    expired: Arc<AtomicBool>,
+    store: Store,
+    position: Position,
 }
 
 impl Validity {
     fn check(&self) -> Result<(), String> {
-        // Setting the clock back does not gain time. The running time alone
-        // is not enough: on some systems it stops during sleep.
-        let start = &self.started;
-        let now = (start.clock)().max(start.time + start.running.elapsed());
-        if now < self.expires {
-            Ok(())
-        } else {
-            Err("the catalog has expired since it was loaded".into())
+        if self.started.now() >= self.expires {
+            self.expired.store(true, Ordering::Relaxed);
         }
+        if self.expired.load(Ordering::Relaxed) {
+            return Err("the catalog has expired since it was loaded".into());
+        }
+        // The store and not this process knows what is newest.
+        if self.store.trust()?.position() != self.position {
+            return Err("a newer catalog has replaced the one that was loaded".into());
+        }
+        Ok(())
     }
 }
