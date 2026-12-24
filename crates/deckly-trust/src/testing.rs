@@ -123,10 +123,15 @@ pub struct Authority {
     pub targets_list_catalog: bool,
     /// More roles after the publisher's, each with the files that it lists.
     pub other_roles: Vec<(String, Vec<String>)>,
+    /// Issue roots that do not ask for consistent snapshots. They should.
+    pub inconsistent: bool,
     /// Leaves out what binds the documents to each other. It should not.
     pub omit_hashes: bool,
     /// Issue a root that lists the publisher's ID but omits its public key.
     pub omit_publisher_key: bool,
+    /// Signs the snapshot with this version instead of the edition's
+    /// revision, as a mistake could.
+    pub snapshot_version: Option<u64>,
     /// An extension signed into the snapshot and timestamp.
     pub extension: Option<serde_json::Value>,
     /// The clients that the next root claims to be for.
@@ -160,8 +165,10 @@ impl Authority {
             paths: vec![CATALOG_FILE.into()],
             targets_list_catalog: false,
             other_roles: Vec::new(),
+            inconsistent: false,
             omit_hashes: false,
             omit_publisher_key: false,
+            snapshot_version: None,
             extension: None,
             environment: environment.into(),
             expires: Time::now().checked_add(SignedDuration::from_hours(24 * 365))?,
@@ -282,7 +289,9 @@ impl Authority {
             files.extend([role.file()]);
         }
 
-        let mut snapshot = Snapshot::new(SPEC.into(), version, expires);
+        let snapshot_version = self.snapshot_version.and_then(NonZeroU64::new);
+        let snapshot_version = snapshot_version.unwrap_or(version);
+        let mut snapshot = Snapshot::new(SPEC.into(), snapshot_version, expires);
         snapshot.meta = meta;
         if let Some(value) = &self.extension {
             snapshot._extra.insert("extension".into(), value.clone());
@@ -332,7 +341,7 @@ impl Authority {
         };
         Ok(Root {
             spec_version: SPEC.into(),
-            consistent_snapshot: true,
+            consistent_snapshot: !self.inconsistent,
             version: NonZeroU64::new(version).ok_or("version 0")?,
             expires: self.expires,
             keys: [

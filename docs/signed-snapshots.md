@@ -36,6 +36,7 @@ Paths are relative to the catalog's base address.
 | `details/`, `media/` | Never, as in the catalog format |
 
 Upload `timestamp.json` last: until then readers see the generation before.
+`deckly-registry publish` does this; see [publishing.md](publishing.md).
 
 Deckly's additions to the TUF documents:
 

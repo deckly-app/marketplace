@@ -4,8 +4,10 @@
 //! `plugins/<id>/plugin.json`, `plugins/<id>/releases/<version>.json` and
 //! `plugins/<id>/media/`. See `docs/registry.md`.
 
+mod clients;
 mod identity;
 mod image;
+pub mod publish;
 mod read;
 mod record;
 mod write;

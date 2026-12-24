@@ -10,11 +10,12 @@ tests: the plugins, publishers and packages in it do not exist.
 | Path | Purpose |
 | --- | --- |
 | `crates/deckly-catalog` | Catalog format v1: parsing, local search, release selection. No I/O. |
-| `crates/deckly-registry` | `deckly-registry` checks the registry and generates a catalog. `catalog-client` is a test client. |
+| `crates/deckly-registry` | `deckly-registry` checks the registry, generates a catalog and publishes it with its signed documents. `catalog-client` is a test client. |
 | `crates/deckly-trust` | Accepts signed, current snapshots of the catalog and remembers the last one. Test keys only. |
 | `docs/catalog-v1.md` | The contract between the catalog and its readers. |
 | `docs/registry.md` | The records maintainers review, and what is checked. |
 | `docs/signed-snapshots.md` | How a client knows that a catalog is authentic and current. |
+| `docs/publishing.md` | Putting a catalog on a host so that readers always see a complete generation. |
 | `docs/handoff-t02.md` | What T08, T11 and T14 can build on. |
 | `docs/handoff-t08.md` | What T09, T10, T13, T17 to T20 and T29 can build on. |
 | `docs/signer-recovery.md` | What to do when the signer is lost, stolen or expired, and how to rehearse it. |
