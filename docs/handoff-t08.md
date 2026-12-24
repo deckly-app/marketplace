@@ -55,6 +55,14 @@ temporary storage.
   clients keep their catalog, but refuse to go on.
 - A replaced signer takes effect with the new root alone, before there is a new
   timestamp. Publish both together, or clients cannot refresh in between.
+  `deckly-registry publish` uploads roots directly before the timestamp; a
+  run stopped between them still leaves that gap (`docs/publishing.md`).
+- `deckly-registry publish` refuses a timestamp, snapshot or role version
+  below the host's, also after a root that replaces the timestamp or
+  snapshot key. The contract allows versions to start again then, and both
+  clients accept it, so recovering from a thief who used up the versions
+  needs an exception there. Build it with the recovery tools, and test it
+  against the publisher's checks.
 
 ## T13 and T19: revocations
 

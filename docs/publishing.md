@@ -14,29 +14,54 @@ deckly-registry publish <generated-folder> <signed-folder> <site-folder>
 - `<signed-folder>` has what the signer made for that catalog:
   `<sha256>.catalog.json` and `trust/`, laid out as on the host.
 - `<site-folder>` is what the host serves: the files of every earlier
-  publication. It is created if it does not exist.
+  publication. It is created if it does not exist. Its `trust`, `details`
+  and `media` folders must be real folders, not links.
+
+One publication to a site runs at a time. It holds the lock file
+`.<site-folder name>.publish.lock` next to the site folder from its checks
+to its last upload; a second one stops with an error. The lock file is not
+part of the site.
 
 ## What is checked first
 
 Nothing is written when any of these fails:
 
 - Every details document and image that the catalog names is in the
-  generated folder, with its recorded size and SHA-256. The folder has
-  nothing else.
+  generated folder, with its recorded size and SHA-256. Each details
+  document is within the format's limits. The folder has nothing else.
 - The signed catalog is the generated `catalog.json`, byte for byte.
 - The timestamp lists a snapshot that is there, with its version and hash.
   The snapshot lists documents that are there, with their versions and
   hashes. The `catalog-publisher` document lists the generated catalog. No
   other documents are in the signed folder. Roots are numbered from 1 without
-  gaps. Each document has at most 64 KiB.
+  gaps. Each document, roots included, has at most 64 KiB.
+- Each root is a root, has the version of its file name and names the same
+  `x-deckly-environment` as the first.
+- No document has expired, and the publication is not current for more
+  than 30 days.
 - No file that the host has would get other content. In particular, a
   generation never gets another `catalog-publisher` document.
-- The new timestamp has a higher version than the host's, and its generation
-  is not lower.
+- Compared with the host's current publication: the timestamp version is
+  higher, the generation and the snapshot version are not lower, and the
+  snapshot lists every role that the host's lists, none with a lower
+  version.
 - The host has no root that the signed folder lacks.
+- The host as it would be after the upload verifies the way Deckly verifies
+  it, with `tough`: signatures, keys, hashes, versions and dates, then one
+  `catalog-publisher` that signs only `catalog.json`, with its issue time,
+  and the generated catalog. This runs twice: as a client that read the
+  host's current publication, starting from the newest root that this
+  publication verifies with, and as a new client starting from
+  `trust/1.root.json`. For a first publication only the second runs, from
+  the root being published.
+- Reading the host works. Only "not found" counts as a missing file; any
+  other error stops the publication.
 
-Signatures are not checked: clients do that. Unsigned `catalog.json` is never
-published; nothing could check it.
+The second last check trusts the host's own first root, not a pinned one: it
+finds mistakes, not a host that was taken over. Unsigned `catalog.json` is
+never published; nothing could check it. `deckly-registry` uses `tough`
+directly for this, and so needs a C compiler to build, as `deckly-trust`
+does. It does not depend on `deckly-trust`.
 
 ## Upload order
 
@@ -45,28 +70,35 @@ published; nothing could check it.
 | 1 | `media/<sha256>.png` |
 | 2 | `details/<sha256>.json` |
 | 3 | `<sha256>.catalog.json` |
-| 4 | `trust/<n>.root.json`, from the lowest new one |
-| 5 | `trust/<version>.targets.json` |
-| 6 | `trust/<generation>.catalog-publisher.json` |
-| 7 | `trust/<version>.snapshot.json` |
+| 4 | `trust/<version>.targets.json` |
+| 5 | `trust/<generation>.catalog-publisher.json`, and other roles |
+| 6 | `trust/<version>.snapshot.json` |
+| 7 | `trust/<n>.root.json`, from the lowest new one |
 | 8 | `trust/timestamp.json` |
 
 Files that the host already has with the same bytes are skipped, so a renewal
 uploads a snapshot and a timestamp only. Each file is written as
-`.<name>.<process>.partial` next to its place and renamed when complete.
-Only `trust/timestamp.json` is ever replaced; nothing is deleted.
+`.<name>.<process>.partial` next to its place, flushed and renamed when
+complete; then its folder is flushed before the next upload, so a power
+failure cannot keep the timestamp without what it leads to. Windows
+documents no way to flush a rename; there only the file is flushed under its
+new name. Only `trust/timestamp.json` is ever replaced; nothing is deleted.
+Right before it is replaced, it is compared with the one that was checked.
+If something else changed it meanwhile, it is left alone and the run stops.
 
 Until step 8, readers see the generation before, with all its details and
 images. If a run stops, run it again with the same files: it uploads what is
 missing and finishes. A stopped run may leave a `.partial` file; nothing
 refers to it, and it can be deleted.
 
-A new root takes effect as soon as it is there (step 4). When it replaces the
-snapshot or timestamp key, clients that refresh between steps 4 and 8 find
-the old timestamp signed by a key that is no longer trusted. They refuse it
-and keep their saved catalog until step 8. A host that replaces the whole
-site at once avoids this gap, except while a cache still serves the old
-timestamp. Signer recovery is T10.
+**The exception: a signer change.** A new root takes effect as soon as it is
+there (step 7). When it replaces the snapshot or timestamp key, the old
+timestamp no longer verifies. Between steps 7 and 8, and after a run that
+stopped there, no client can refresh: one with a saved catalog keeps
+browsing it, a new one has nothing. Roots go up last for this reason; the
+gap cannot be closed file by file. Run the publication again to close it.
+A host that replaces the whole site at once does not have this gap, except
+while a cache still serves the old timestamp. Signer recovery is T10.
 
 ## Hosts that replace the whole site
 
@@ -86,9 +118,12 @@ deployment does. For T29:
   asks for them next. Removing old details and images needs a rule for how
   old a saved catalog may be; that is the owner's decision.
 - **Delete `.partial` files** before deploying.
-- **One publication at a time.** The checks read the tree; they are not a
-  lock. Two jobs that start from the same tree can both pass and publish
-  different content under the same generation.
+- **One publication at a time.** The lock covers one folder on one
+  machine. Two jobs that start from copies of the same tree can both pass
+  and publish different content under the same generation. Run deployments
+  one after the other, for example with a concurrency group.
+- **No links.** Git stores symbolic links; `publish` refuses them in the
+  site's folders.
 - **Keep the numbers.** The tree is the record of used generations and
   versions. If it is lost, continue above the last numbers that clients may
   have seen, which are in the served `trust/timestamp.json` and the snapshot
@@ -108,8 +143,9 @@ deployment does. For T29:
 starts a fixture HTTP server on `127.0.0.1` and reads the result with
 `deckly_trust::Store` and `deckly_catalog::Client` over HTTP: the signed
 snapshot, then every details document and image. It covers a stop after
-every upload step, missing and substituted details and images in the
-generated folder and on the host, a reused generation or version, and signed
-documents that do not belong together. The keys come from
-`deckly_trust::testing`, a development dependency only; `deckly-registry`
-itself does not depend on `deckly-trust`.
+every upload step, with and without a signer change, missing and substituted
+details and images in the generated folder and on the host, a reused
+generation or version, signed documents that do not belong together or that
+clients would refuse, wrong roots, overlapping publications, unreadable
+hosts and linked folders. The keys come from `deckly_trust::testing`, a
+development dependency only. That folders are flushed is not tested.
