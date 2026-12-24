@@ -773,3 +773,222 @@ fn details_beyond_the_format_limits_are_refused() {
         "a screenshot is larger than 3000000 bytes",
     );
 }
+
+/// Changes the keys and the edition of the next publication.
+type Change = fn(&mut Authority, &mut Edition);
+
+/// Ways that Deckly's client refuses a publication, and some it accepts:
+/// (what, a first publication, clients accept it, the change).
+fn client_cases() -> Vec<(&'static str, bool, bool, Change)> {
+    use deckly_trust::testing::TestKey;
+    use std::time::Duration;
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+    fn roles(n: usize) -> Vec<(String, Vec<String>)> {
+        (0..n).map(|i| (format!("role-{i}"), Vec::new())).collect()
+    }
+    vec![
+        ("the next generation", false, true, |_, _| {}),
+        ("a first publication", true, true, |_, _| {}),
+        ("16 documents", false, true, |a, _| {
+            a.other_roles = roles(12);
+            a.issue_root().unwrap();
+        }),
+        ("17 documents", false, false, |a, _| {
+            a.other_roles = roles(13);
+            a.issue_root().unwrap();
+        }),
+        ("an unknown timestamp key", false, false, |a, _| {
+            a.timestamp = Some(TestKey::new().unwrap());
+        }),
+        ("expired", false, false, |_, e| {
+            e.issued -= 2 * HOUR;
+            e.expires = e.issued + HOUR;
+        }),
+        ("current for 29 days", false, true, |_, e| {
+            e.expires = e.issued + 29 * 24 * HOUR;
+        }),
+        ("current for 31 days", false, false, |_, e| {
+            e.expires = e.issued + 31 * 24 * HOUR;
+        }),
+        ("issued an hour ahead", false, false, |_, e| {
+            e.issued += HOUR
+        }),
+        ("issued five minutes ahead", false, true, |_, e| {
+            e.issued += HOUR / 12;
+        }),
+        (
+            "a root without consistent snapshots",
+            false,
+            false,
+            |a, _| {
+                a.inconsistent = true;
+                a.issue_root().unwrap();
+                a.inconsistent = false;
+                a.issue_root().unwrap();
+            },
+        ),
+        ("roots for no environment", true, false, |a, _| {
+            *a = Authority::for_environment("").unwrap();
+        }),
+        ("roots for staging", true, false, |a, _| {
+            *a = Authority::for_environment("staging").unwrap();
+        }),
+    ]
+}
+
+/// What a client that read the host, and a new one, say about the host with
+/// `signed` added: the generation that both read, or the first refusal.
+fn clients_read(setup: &Setup, signed: &Files, reader: Option<&Reader>) -> Result<u64, String> {
+    let host = TempDir::new().unwrap();
+    write_tree(host.path(), &tree(&setup.site));
+    write_tree(host.path(), signed);
+    let refresh = |dir: &Path, root: &[u8]| {
+        let store = Store::new(dir, TrustRoot::test(root)?);
+        let fresh = store.refresh(|path| {
+            Ok::<_, String>(
+                fs::read(host.path().join(path))
+                    .ok()
+                    .map(std::io::Cursor::new),
+            )
+        })?;
+        Ok::<_, String>(fresh.snapshot().generation())
+    };
+    if let Some(reader) = reader {
+        let seen = reader.copy();
+        refresh(seen.dir.path(), &seen.root)?;
+    }
+    let new = TempDir::new().unwrap();
+    refresh(new.path(), setup.authority.first_root())
+}
+
+/// Publisher and client must not drift apart: what clients refuse is never
+/// published, and what they accept is.
+#[test]
+fn publish_refuses_what_clients_refuse() {
+    for (what, first, accepted, change) in client_cases() {
+        let (mut setup, generated, reader) = if first {
+            let setup = Setup::new();
+            let generated = setup.generate("first");
+            (setup, generated, None)
+        } else {
+            let (setup, _, second, _server, reader) = started();
+            (setup, second, Some(reader))
+        };
+        let mut next = edition(if first { 1 } else { 2 }, &generated);
+        change(&mut setup.authority, &mut next);
+        let signed = setup.authority.publish(&next).unwrap();
+
+        let clients = clients_read(&setup, &signed, reader.as_ref());
+        assert_eq!(clients.is_ok(), accepted, "{what}: clients say {clients:?}");
+        let published = setup.prepare(&generated, &signed).map(drop);
+        assert_eq!(
+            published.is_ok(),
+            accepted,
+            "{what}: clients say {clients:?}, publish says {published:?}"
+        );
+    }
+}
+
+/// The same publication puts back what the host lost, and only that.
+#[test]
+fn a_host_that_lost_a_document_is_repaired_by_publishing_again() {
+    let changed = "a published file never changes";
+    for (lost, refusal) in [
+        ("trust/1.targets.json", changed),
+        (
+            "trust/1.catalog-publisher.json",
+            "generation 1 was already published with other content",
+        ),
+        ("trust/1.snapshot.json", changed),
+    ] {
+        let setup = Setup::new();
+        let first = setup.generate("first");
+        let signed = setup.sign(1, &first);
+        setup.publish(&first, &signed);
+        let server = Server::start(&setup.site);
+
+        fs::remove_file(setup.site.join(lost)).unwrap();
+        assert!(Reader::new(&setup.authority).read(&server).is_err());
+        setup.change();
+        let second = setup.generate("second");
+        setup.refused(
+            &second,
+            &setup.sign(2, &second),
+            "publish the current publication again",
+        );
+        setup.publish(&first, &signed);
+        let read = Reader::new(&setup.authority).read(&server).unwrap();
+        assert_eq!(read.generation, 1, "{lost}");
+
+        // Other content is still refused.
+        let mut bytes = fs::read(setup.site.join(lost)).unwrap();
+        bytes.push(b'\n');
+        fs::write(setup.site.join(lost), bytes).unwrap();
+        setup.refused(&first, &signed, refusal);
+    }
+}
+
+#[test]
+fn a_new_site_is_created_with_its_parents() {
+    let mut setup = Setup::new();
+    let generated = setup.generate("generated");
+    setup.site = setup.registry.out("www/market/site");
+    setup.publish(&generated, &setup.sign(1, &generated));
+    let server = Server::start(&setup.site);
+    Reader::new(&setup.authority).read(&server).unwrap();
+}
+
+#[test]
+fn the_current_folder_can_be_the_site() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    let signed = setup.registry.out("signed");
+    write_tree(&signed, &setup.sign(1, &generated));
+    let out = Command::new(env!("CARGO_BIN_EXE_deckly-registry"))
+        .current_dir(&setup.site)
+        .args([OsStr::new("publish"), generated.as_os_str()])
+        .args([signed.as_os_str(), OsStr::new(".")])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let server = Server::start(&setup.site);
+    Reader::new(&setup.authority).read(&server).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_partial_file_is_not_written_through() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    let publication = setup
+        .prepare(&generated, &setup.sign(1, &generated))
+        .unwrap();
+    let outside = setup.registry.out("outside.txt");
+    fs::write(&outside, "mine").unwrap();
+    fs::create_dir(setup.site.join("trust")).unwrap();
+    let partial = format!("trust/.timestamp.json.{}.partial", std::process::id());
+    std::os::unix::fs::symlink(&outside, setup.site.join(partial)).unwrap();
+    publication.finish().unwrap();
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
+}
+
+/// What a killed run left is removed, so that it is never deployed.
+#[test]
+fn partial_files_of_a_stopped_run_are_removed() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    for dir in ["", "trust/", "details/", "media/"] {
+        fs::create_dir_all(setup.site.join(dir)).unwrap();
+        fs::write(setup.site.join(format!("{dir}.x.json.1.partial")), "x").unwrap();
+    }
+    setup.publish(&generated, &setup.sign(1, &generated));
+    let left: Vec<_> = tree(&setup.site)
+        .into_keys()
+        .filter(|path| path.ends_with(".partial"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}

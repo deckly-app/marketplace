@@ -18,16 +18,18 @@ use std::path::{Path, PathBuf};
 
 /// The largest signed document that a client accepts.
 pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024;
-/// How long clients accept that a publication stays current.
-const MAX_FRESH_DAYS: i64 = 30;
 /// The most roots a client follows: the pinned one and 256 after it.
 const MAX_ROOTS: u64 = 257;
 /// Files in the generated `details` or `media` folder.
 const MAX_ASSETS: usize = 1_000_000;
 
 pub(crate) const TRUST: &str = "trust/";
-const TIMESTAMP: &str = "trust/timestamp.json";
+pub(crate) const TIMESTAMP: &str = "trust/timestamp.json";
 pub(crate) const PUBLISHER: &str = "catalog-publisher";
+
+/// What to do about a host that lost files.
+pub(crate) const PUBLISH_AGAIN: &str = "If the host lost some of its files, \
+     publish the current publication again first";
 
 /// Files by their path relative to the catalog's base address.
 pub type Files = BTreeMap<String, Vec<u8>>;
@@ -53,7 +55,7 @@ pub struct Publication {
     /// The host's timestamp when it was checked.
     timestamp: Option<Vec<u8>>,
     /// Keeps other publications to this host out until this one ends.
-    _lock: File,
+    _lock: Lock,
 }
 
 impl Publication {
@@ -65,7 +67,7 @@ impl Publication {
         let lock = lock(site).map_err(|e| vec![e])?;
         let (catalog, assets) = generated_files(generated)?;
         let documents = Documents::check(signed, &catalog)?;
-        let published = Published::read(site).map_err(|e| vec![e])?;
+        let published = Published::read(site, signed).map_err(|e| vec![e])?;
 
         let current = published.timestamp.as_ref();
         let same = current.is_some_and(|old| signed.get(TIMESTAMP) == Some(&old.bytes));
@@ -144,8 +146,39 @@ impl Publication {
     pub fn stop_after(self, steps: usize) -> Result<(), String> {
         let uploads = self.uploads.get(..steps).ok_or("not that many uploads")?;
         let seen = self.timestamp.as_deref();
+        if !uploads.is_empty() {
+            remove_partial_files(&self.site)?;
+        }
         uploads.iter().try_for_each(|u| upload(&self.site, u, seen))
     }
+}
+
+/// Removes what a run that was killed left behind. Nothing refers to it,
+/// and no other run is writing: this one holds the lock.
+fn remove_partial_files(site: &Path) -> Result<(), String> {
+    for (folder, name) in [
+        ("", "the site folder"),
+        ("trust", "trust/"),
+        ("details", "details/"),
+        ("media", "media/"),
+    ] {
+        // Without a slash at the end, which would follow a link.
+        let dir = site.join(folder);
+        if metadata(&dir)?.is_none() {
+            continue;
+        }
+        read::folder(&dir).map_err(|e| format!("{name} on the host: {e}"))?;
+        let fail = |e: std::io::Error| format!("{name} on the host: {e}");
+        for entry in fs::read_dir(&dir).map_err(fail)? {
+            let entry = entry.map_err(fail)?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') && name.ends_with(".partial") {
+                fs::remove_file(entry.path()).map_err(fail)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Puts one file on the host: written next to its place and renamed, so a
@@ -196,7 +229,14 @@ fn upload(site: &Path, upload: &Upload, seen: Option<&[u8]>) -> Result<(), Strin
     partial.push(name);
     partial.push(format!(".{}.partial", std::process::id()));
     let partial = dir.join(partial);
-    let written = File::create(&partial)
+    // Never through a link that was left at its place.
+    if metadata(&partial)?.is_some() {
+        fs::remove_file(&partial).map_err(fail)?;
+    }
+    let written = File::options()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
         .and_then(|mut file| {
             file.write_all(&upload.bytes)?;
             file.sync_all()
@@ -227,12 +267,33 @@ fn sync(dir: &Path, name: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Keeps other publications to `site` out while the returned file is open.
+/// Ends when it is dropped. Closing the file alone would not do: a process
+/// that was being started at that moment may still have it open.
+#[derive(Debug)]
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // If this fails, closing the file still ends the lock.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Keeps other publications to `site` out until the result is dropped.
 /// The lock file is next to the site, so that it is not published.
-fn lock(site: &Path) -> Result<File, String> {
+fn lock(site: &Path) -> Result<Lock, String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", site.display());
+    // `.` and `..` have no name of their own.
+    let site = match site.file_name() {
+        Some(_) => site.to_path_buf(),
+        None => fs::canonicalize(site).map_err(fail)?,
+    };
     let name = site
         .file_name()
         .ok_or_else(|| format!("{} has no name", site.display()))?;
+    if let Some(parent) = site.parent() {
+        fs::create_dir_all(parent).map_err(fail)?;
+    }
     let mut lock = std::ffi::OsString::from(".");
     lock.push(name);
     lock.push(".publish.lock");
@@ -245,7 +306,7 @@ fn lock(site: &Path) -> Result<File, String> {
         .open(&path)
         .map_err(fail)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Lock(file)),
         Err(fs::TryLockError::WouldBlock) => Err(format!(
             "another publication to {} is running",
             site.display()
@@ -397,8 +458,6 @@ struct Documents {
     roots: u64,
     /// The versions of the documents that the snapshot lists, by role.
     roles: BTreeMap<String, u64>,
-    /// When each document expires: the newest root and everything listed.
-    expires: Vec<(String, String)>,
 }
 
 #[derive(Deserialize)]
@@ -410,7 +469,6 @@ struct Signed<T> {
 #[derive(Deserialize)]
 struct Listing {
     version: u64,
-    expires: String,
     meta: BTreeMap<String, Meta>,
 }
 
@@ -429,7 +487,6 @@ struct Hashes {
 /// A targets document: the files it lists.
 #[derive(Deserialize)]
 struct Targets {
-    expires: String,
     #[serde(default)]
     targets: BTreeMap<String, Target>,
 }
@@ -482,21 +539,18 @@ impl Documents {
         if !problems.is_empty() {
             return Err(problems);
         }
-        let root_expires = check_roots(signed, count)?;
+        check_roots(signed, count)?;
 
         let mut listed = vec![TIMESTAMP.to_string()];
         let mut roles = BTreeMap::new();
-        let mut expires = vec![(format!("{TRUST}{count}.root.json"), root_expires)];
         let found = (|| -> Result<(u64, u64, u64), String> {
             let timestamp: Listing = document(signed, TIMESTAMP)?;
-            expires.push((TIMESTAMP.into(), timestamp.expires.clone()));
             let meta = timestamp
                 .meta
                 .get("snapshot.json")
                 .ok_or("trust/timestamp.json does not list the snapshot")?;
             let path = format!("{TRUST}{}.snapshot.json", meta.version);
             let snapshot: Listing = listed_document(signed, &path, meta, TIMESTAMP)?;
-            expires.push((path.clone(), snapshot.expires.clone()));
             listed.push(path.clone());
             let mut generation = None;
             for (name, meta) in &snapshot.meta {
@@ -507,7 +561,6 @@ impl Documents {
                 let document = format!("{TRUST}{}.{role}.json", meta.version);
                 let targets: Targets = listed_document(signed, &document, meta, &path)?;
                 roles.insert(role.to_string(), meta.version);
-                expires.push((document.clone(), targets.expires.clone()));
                 if role == PUBLISHER {
                     generation = Some(meta.version);
                     let entry = targets
@@ -543,7 +596,6 @@ impl Documents {
             generation,
             roots: count,
             roles,
-            expires,
         })
     }
 
@@ -551,23 +603,6 @@ impl Documents {
     /// time, without looking at keys.
     fn follow(&self, host: Option<&Current>, same_timestamp: bool) -> Vec<String> {
         let mut problems = Vec::new();
-        let now = jiff::Timestamp::now();
-        let mut earliest: Option<jiff::Timestamp> = None;
-        for (path, text) in &self.expires {
-            match text.parse::<jiff::Timestamp>() {
-                Ok(time) if time <= now => problems.push(format!("{path} has expired")),
-                Ok(time) => earliest = Some(earliest.map_or(time, |e| e.min(time))),
-                Err(e) => problems.push(format!("{path} has no valid expiry: {e}")),
-            }
-        }
-        let limit = now.checked_add(jiff::SignedDuration::from_hours(MAX_FRESH_DAYS * 24));
-        if let (Some(earliest), Ok(limit)) = (earliest, limit)
-            && earliest > limit
-        {
-            problems.push(format!(
-                "the publication stays current until {earliest}; clients accept at most {MAX_FRESH_DAYS} days"
-            ));
-        }
         let Some(old) = host else {
             return problems;
         };
@@ -614,15 +649,13 @@ struct RootFields {
     version: u64,
     #[serde(rename = "x-deckly-environment")]
     environment: Option<String>,
-    expires: String,
 }
 
 /// Each root is a root, has the version of its name and is for the same
-/// clients as the first one. Returns when the last one expires.
-fn check_roots(signed: &Files, count: u64) -> Result<String, Vec<String>> {
+/// clients as the first one. More rules for roots are in `clients`.
+fn check_roots(signed: &Files, count: u64) -> Result<(), Vec<String>> {
     let mut problems = Vec::new();
     let mut first = None;
-    let mut expires = String::new();
     for n in 1..=count {
         let path = format!("{TRUST}{n}.root.json");
         let root: RootFields = match document(signed, &path) {
@@ -638,7 +671,6 @@ fn check_roots(signed: &Files, count: u64) -> Result<String, Vec<String>> {
         if root.version != n {
             problems.push(format!("{path} is version {}", root.version));
         }
-        expires = root.expires;
         let environment = root.environment.unwrap_or_default();
         match &first {
             None => first = Some(environment),
@@ -649,7 +681,7 @@ fn check_roots(signed: &Files, count: u64) -> Result<String, Vec<String>> {
         }
     }
     if problems.is_empty() {
-        Ok(expires)
+        Ok(())
     } else {
         Err(problems)
     }
@@ -712,7 +744,9 @@ struct Current {
 }
 
 impl Published {
-    fn read(site: &Path) -> Result<Self, String> {
+    /// If `signed` is the host's current publication, a snapshot that the
+    /// host lost is read from there: publishing it again puts it back.
+    fn read(site: &Path, signed: &Files) -> Result<Self, String> {
         let mut published = Self {
             site: site.to_path_buf(),
             timestamp: None,
@@ -744,10 +778,14 @@ impl Published {
             .get("snapshot.json")
             .map(|meta| format!("{TRUST}{}.snapshot.json", meta.version))
             .ok_or_else(|| fail("no snapshot".into()))?;
-        let missing = || fail(format!("{snapshot} is missing"));
+        let missing = || fail(format!("{snapshot} is missing. {PUBLISH_AGAIN}"));
         let snapshot_bytes = published
             .file(&snapshot, MAX_DOCUMENT_BYTES)
             .map_err(fail)?
+            .or_else(|| {
+                let same = signed.get(TIMESTAMP) == Some(&bytes);
+                signed.get(&snapshot).filter(|_| same).cloned()
+            })
             .ok_or_else(missing)?;
         let snapshot: Listing = parse(&snapshot, &snapshot_bytes).map_err(fail)?;
         let roles: BTreeMap<_, _> = snapshot

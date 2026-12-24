@@ -14,7 +14,7 @@ deckly-registry publish <generated-folder> <signed-folder> <site-folder>
 - `<signed-folder>` has what the signer made for that catalog:
   `<sha256>.catalog.json` and `trust/`, laid out as on the host.
 - `<site-folder>` is what the host serves: the files of every earlier
-  publication. It is created if it does not exist. Its `trust`, `details`
+  publication. It is created if it does not exist, with its parents. Its `trust`, `details`
   and `media` folders must be real folders, not links.
 
 One publication to a site runs at a time. It holds the lock file
@@ -37,8 +37,6 @@ Nothing is written when any of these fails:
   gaps. Each document, roots included, has at most 64 KiB.
 - Each root is a root, has the version of its file name and names the same
   `x-deckly-environment` as the first.
-- No document has expired, and the publication is not current for more
-  than 30 days.
 - No file that the host has would get other content. In particular, a
   generation never gets another `catalog-publisher` document.
 - Compared with the host's current publication: the timestamp version is
@@ -47,9 +45,13 @@ Nothing is written when any of these fails:
   version.
 - The host has no root that the signed folder lacks.
 - The host as it would be after the upload verifies the way Deckly verifies
-  it, with `tough`: signatures, keys, hashes, versions and dates, then one
-  `catalog-publisher` that signs only `catalog.json`, with its issue time,
-  and the generated catalog. This runs twice: as a client that read the
+  it, with `tough`: signatures, keys, hashes and versions, then Deckly's own
+  rules from [signed-snapshots.md](signed-snapshots.md). Every root is for
+  `production` or `test` and asks for consistent snapshots. There are at most
+  16 documents besides roots, each listed with its hash. One
+  `catalog-publisher` signs only `catalog.json`. Nothing has expired, the
+  issue time is before the first expiry and at most ten minutes ahead, and
+  the publication is current for at most 30 days. This runs twice: as a client that read the
   host's current publication, starting from the newest root that this
   publication verifies with, and as a new client starting from
   `trust/1.root.json`. For a first publication only the second runs, from
@@ -89,7 +91,12 @@ If something else changed it meanwhile, it is left alone and the run stops.
 Until step 8, readers see the generation before, with all its details and
 images. If a run stops, run it again with the same files: it uploads what is
 missing and finishes. A stopped run may leave a `.partial` file; nothing
-refers to it, and it can be deleted.
+refers to it, and the next run that uploads something deletes it.
+
+If the host lost a signed document of its current publication, other
+publications are refused. Publish the current one again first: it puts back
+what is missing. That works until it expires; after that, copy the missing
+file from its signed folder by hand.
 
 **The exception: a signer change.** A new root takes effect as soon as it is
 there (step 7). When it replaces the snapshot or timestamp key, the old
@@ -117,7 +124,7 @@ deployment does. For T29:
   stay, since a client that read the old timestamp just before the switch
   asks for them next. Removing old details and images needs a rule for how
   old a saved catalog may be; that is the owner's decision.
-- **Delete `.partial` files** before deploying.
+- **Delete `.partial` files** before deploying a tree where a run stopped.
 - **One publication at a time.** The lock covers one folder on one
   machine. Two jobs that start from copies of the same tree can both pass
   and publish different content under the same generation. Run deployments
@@ -147,5 +154,7 @@ every upload step, with and without a signer change, missing and substituted
 details and images in the generated folder and on the host, a reused
 generation or version, signed documents that do not belong together or that
 clients would refuse, wrong roots, overlapping publications, unreadable
-hosts and linked folders. The keys come from `deckly_trust::testing`, a
+hosts, hosts that lost a document, and linked folders. One test gives the
+same publications to `deckly_trust::Store` and to the publisher, and both
+have to agree on each. The keys come from `deckly_trust::testing`, a
 development dependency only. That folders are flushed is not tested.

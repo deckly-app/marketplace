@@ -58,9 +58,10 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wakes the accept loop.
-        let _ = TcpStream::connect_timeout(&self.addr, TIMEOUT);
-        if let Some(thread) = self.thread.take() {
+        // Wakes the accept loop. If that fails, as when the system is out of
+        // ports, waiting for the thread would hide the failure in a hang.
+        let woken = TcpStream::connect_timeout(&self.addr, TIMEOUT).is_ok();
+        if let Some(thread) = self.thread.take().filter(|_| woken) {
             let _ = thread.join();
         }
     }

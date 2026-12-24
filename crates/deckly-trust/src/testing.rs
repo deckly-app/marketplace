@@ -123,6 +123,8 @@ pub struct Authority {
     pub targets_list_catalog: bool,
     /// More roles after the publisher's, each with the files that it lists.
     pub other_roles: Vec<(String, Vec<String>)>,
+    /// Issue roots that do not ask for consistent snapshots. They should.
+    pub inconsistent: bool,
     /// Leaves out what binds the documents to each other. It should not.
     pub omit_hashes: bool,
     /// Issue a root that lists the publisher's ID but omits its public key.
@@ -163,6 +165,7 @@ impl Authority {
             paths: vec![CATALOG_FILE.into()],
             targets_list_catalog: false,
             other_roles: Vec::new(),
+            inconsistent: false,
             omit_hashes: false,
             omit_publisher_key: false,
             snapshot_version: None,
@@ -331,7 +334,7 @@ impl Authority {
         };
         Ok(Root {
             spec_version: SPEC.into(),
-            consistent_snapshot: true,
+            consistent_snapshot: !self.inconsistent,
             version: NonZeroU64::new(version).ok_or("version 0")?,
             expires: self.expires,
             keys: [
