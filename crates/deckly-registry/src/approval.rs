@@ -126,7 +126,7 @@ impl Approval {
         check(self.id == listing.id, "is for another plugin");
         check(
             self.publisher == listing.publisher.id,
-            "is for another publisher",
+            "is for another publisher; moving a plugin needs a separate transfer review",
         );
         check(
             stable_version(&self.version),

@@ -2,8 +2,11 @@
 //! GitHub and cargo-audit would say about it. Nothing here needs a network.
 #![allow(dead_code)]
 
-use super::common::{Registry, SKY, edit};
-use deckly_registry::submission::{self, Check, Failure, Outside, Report, Status};
+use super::common::{Registry, SKY, approval, edit};
+use deckly_registry::Authorization;
+use deckly_registry::submission::{
+    self, Approved, Check, Failure, Outside, Report, Request, Status, WORKFLOW,
+};
 use deckly_verify_build::Provenance;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -17,13 +20,28 @@ pub const COMMIT: &str = "4444444444444444444444444444444444444444";
 pub const OLD_COMMIT: &str = "8c531ed469edbd05268156533b3ccefb8e11ef89";
 pub const BUILDER: &str = "deckly-fixtures/workflows/.github/workflows/build-plugin.yml@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub const SUBMITTER: u64 = 201;
-const URL: &str = "https://github.com/deckly-fixtures/sample-sky/releases/download/v0.0.4/com.example.sky-0.0.4.decklyPlugin";
+
+/// The registry on GitHub, and its state.
+pub const REGISTRY: &str = "deckly-app/marketplace";
+pub const PULL_REQUEST: u64 = 12;
+pub const HEAD: &str = "3333333333333333333333333333333333333333";
+pub const BASE: &str = "5555555555555555555555555555555555555555";
+pub const MERGE: &str = "6666666666666666666666666666666666666666";
+pub const RUN: u64 = 77;
+/// The branch is called sky/new&release, which must not end the query.
+pub const ACTIVITY: &str =
+    "repos/someone/marketplace/activity?ref=refs%2Fheads%2Fsky%2Fnew%26release&per_page=100";
+pub const OPEN_PULLS: &str = "/pulls?state=open&sort=created&direction=asc&per_page=100&page=1";
+/// From the fixture's `policy.json`.
+pub const OWNER: u64 = 10;
+pub const MAINTAINER: u64 = 11;
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 pub struct Submission {
     pub registry: Registry,
     pub submitted: Registry,
     pub outside: Fake,
+    pub version: String,
 }
 
 pub struct Fake {
@@ -35,12 +53,21 @@ pub struct Fake {
     pub audit_error: Option<String>,
     pub audit_ignores: Value,
     pub asked: RefCell<Vec<String>>,
+    /// Once the first path was asked for, these answers count instead.
+    pub then: Option<(String, BTreeMap<String, Vec<u8>>)>,
 }
 
 impl Outside for Fake {
     fn github(&self, path: &str, _accept: &str, max: u64) -> Result<Vec<u8>, Failure> {
+        let changed = self
+            .then
+            .as_ref()
+            .filter(|(when, _)| self.asked.borrow().contains(when))
+            .and_then(|(_, answers)| answers.get(path));
         self.asked.borrow_mut().push(path.into());
-        let answer = self.github.get(path).cloned();
+        let answer = changed
+            .map(|a| Ok(a.clone()))
+            .or_else(|| self.github.get(path).cloned());
         let answer = answer.unwrap_or(Err(Failure::Missing))?;
         if answer.len() as u64 > max {
             return Err(Failure::NotRun("too large".into()));
@@ -94,6 +121,12 @@ impl Outside for Fake {
     }
 }
 
+fn url(version: &str) -> String {
+    format!(
+        "https://github.com/{REPOSITORY}/releases/download/v{version}/com.example.sky-{version}.decklyPlugin"
+    )
+}
+
 pub fn lock(crates: &[(&str, &str, &str)]) -> Vec<u8> {
     let mut text =
         "version = 4\n\n[[package]]\nname = \"sample-sky\"\nversion = \"0.0.4\"\n".to_owned();
@@ -108,15 +141,29 @@ pub fn lock(crates: &[(&str, &str, &str)]) -> Vec<u8> {
 impl Submission {
     /// A submission without blockers.
     pub fn good() -> Self {
+        Self::of("0.0.4", &[])
+    }
+
+    /// The same for `version`, in a registry that does not have `without`.
+    pub fn of(version: &str, without: &[&str]) -> Self {
         let (registry, submitted) = (Registry::fixture(), Registry::fixture());
-        let record = submitted.release(SKY, "0.0.4");
-        fs::copy(submitted.release(SKY, "0.0.2"), &record).unwrap();
+        let template = fs::read(submitted.release(SKY, "0.0.2")).unwrap();
+        for registry in [&registry, &submitted] {
+            for old in without {
+                let old = registry.release(SKY, old);
+                let _ = fs::remove_file(approval(&old));
+                fs::remove_file(old).unwrap();
+            }
+        }
+        let record = submitted.release(SKY, version);
+        fs::write(&record, template).unwrap();
+        let url = url(version);
         edit(&record, |r| {
-            r["version"] = "0.0.4".into();
+            r["version"] = version.into();
             r["review"] = "pending".into();
             r["source"]["revision"] = COMMIT.into();
             r["changelog"] = "Adds sunrise alerts.".into();
-            r["packages"][0]["url"] = URL.into();
+            r["packages"][0]["url"] = url.into();
             r["access"] = json!([
                 {"what": "Network: sky.example.com", "why": "Loads the made-up conditions."},
                 {"what": "Network: alerts.example.com", "why": "Loads made-up alerts."}
@@ -133,7 +180,9 @@ impl Submission {
                 audit_error: None,
                 audit_ignores: json!([]),
                 asked: RefCell::default(),
+                then: None,
             },
+            version: version.into(),
         };
         this.answer("", json!({
             "id": 7001, "full_name": REPOSITORY, "owner": {"login": "deckly-fixtures", "id": 200},
@@ -142,7 +191,7 @@ impl Submission {
         // An annotated tag.
         let tag = "a".repeat(40);
         this.answer(
-            "/git/ref/tags/v0.0.4",
+            &format!("/git/ref/tags/v{version}"),
             json!({"object": {"sha": tag, "type": "tag"}}),
         );
         this.answer(
@@ -169,7 +218,9 @@ impl Submission {
                 ("moonrise", "0.3.0", CRATES_IO),
             ]),
         );
-        this.package(&zip(&files()));
+        let mut manifest = manifest();
+        manifest["version"] = version.into();
+        this.package(&zip(&files_with(&manifest)));
         this
     }
 
@@ -217,12 +268,12 @@ impl Submission {
             r["packages"][0]["sha256"] = sha256.clone().into();
         });
         self.answer(
-            "/releases/tags/v0.0.4",
+            &format!("/releases/tags/v{}", self.version),
             json!({
                 "draft": false, "prerelease": false, "immutable": true,
                 "assets": [{
                     "id": 9001, "size": bytes.len(), "digest": format!("sha256:{sha256}"),
-                    "browser_download_url": URL
+                    "browser_download_url": url(&self.version)
                 }]
             }),
         );
@@ -244,7 +295,156 @@ impl Submission {
     }
 
     pub fn edit(&self, change: impl FnOnce(&mut Value)) {
-        edit(&self.submitted.release(SKY, "0.0.4"), change);
+        edit(&self.submitted.release(SKY, &self.version), change);
+    }
+
+    /// Makes it pull request 12 of the registry, opened and pushed by
+    /// `submitter`.
+    pub fn open_by(mut self, submitter: u64) -> Self {
+        for (registry, commit) in [(&self.registry, BASE), (&self.submitted, MERGE)] {
+            fs::create_dir_all(registry.root().join(".git")).unwrap();
+            fs::write(registry.root().join(".git/HEAD"), format!("{commit}\n")).unwrap();
+        }
+        self.registry_answer("", json!({"default_branch": "main"}));
+        self.registry_answer(
+            "/git/ref/heads/main",
+            json!({"object": {"sha": BASE, "type": "commit"}}),
+        );
+        self.registry_answer(
+            &format!("/pulls/{PULL_REQUEST}"),
+            json!({
+                "state": "open", "user": {"id": submitter}, "base": {"ref": "main"},
+                "head": {"sha": HEAD, "ref": "sky/new&release", "repo": {"full_name": "someone/marketplace"}},
+                "merge_commit_sha": MERGE
+            }),
+        );
+        self.registry_answer(
+            &format!("/git/commits/{MERGE}"),
+            json!({"parents": [{"sha": BASE}, {"sha": HEAD}]}),
+        );
+        self.pushed(&[(HEAD, submitter)]);
+        self.open_pulls(&[(PULL_REQUEST, submitter)]);
+        let path = format!("plugins/{SKY}/releases/{}.json", self.version);
+        let record = fs::read(self.submitted.root().join(&path)).unwrap();
+        self.proposes(HEAD, &[(&path, &record)]);
+        self.started_by(MAINTAINER);
+        self
+    }
+
+    pub fn open(self) -> Self {
+        self.open_by(SUBMITTER)
+    }
+
+    pub fn registry_answer(&mut self, path: &str, answer: Value) {
+        self.outside.github.insert(
+            format!("repos/{REGISTRY}{path}"),
+            Ok(answer.to_string().into_bytes()),
+        );
+    }
+
+    pub fn change_registry_answer(&mut self, path: &str, change: impl FnOnce(&mut Value)) {
+        let old = self.outside.github[&format!("repos/{REGISTRY}{path}")].clone();
+        let mut value = serde_json::from_slice(&old.unwrap()).unwrap();
+        change(&mut value);
+        self.registry_answer(path, value);
+    }
+
+    /// GitHub's log of pushes; `pushes` has the oldest first.
+    pub fn pushed(&mut self, pushes: &[(&str, u64)]) {
+        let log: Vec<_> = pushes
+            .iter()
+            .rev()
+            .map(|(commit, by)| {
+                json!({
+                    "after": commit, "ref": "refs/heads/sky/new&release", "actor": {"id": by},
+                    "activity_type": "push"
+                })
+            })
+            .collect();
+        self.outside
+            .github
+            .insert(ACTIVITY.into(), Ok(json!(log).to_string().into_bytes()));
+    }
+
+    pub fn open_pulls(&mut self, pulls: &[(u64, u64)]) {
+        let pulls: Vec<_> = pulls
+            .iter()
+            .map(|(number, by)| json!({"number": number, "user": {"id": by}}))
+            .collect();
+        self.registry_answer(OPEN_PULLS, json!(pulls));
+    }
+
+    /// What the pull request's `commit` changes in the registry.
+    pub fn proposes(&mut self, commit: &str, files: &[(&str, &[u8])]) {
+        let mut list = Vec::new();
+        for (path, bytes) in files {
+            let sha = &deckly_catalog::sha256(bytes)[..40];
+            list.push(json!({"filename": path, "sha": sha, "status": "added"}));
+            self.outside.github.insert(
+                format!("repos/{REGISTRY}/git/blobs/{sha}"),
+                Ok(bytes.to_vec()),
+            );
+        }
+        self.registry_answer(
+            &format!("/compare/{BASE}...{commit}"),
+            json!({"files": list}),
+        );
+    }
+
+    /// The approval workflow was started by this account.
+    pub fn started_by(&mut self, account: u64) {
+        self.registry_answer(
+            &format!("/actions/runs/{RUN}"),
+            json!({
+                "event": "workflow_dispatch", "path": WORKFLOW, "run_attempt": 1,
+                "head_sha": BASE, "created_at": "2026-12-24T10:00:00Z",
+                "actor": {"id": account}, "triggering_actor": {"id": account}
+            }),
+        );
+    }
+
+    pub fn check_pull(&self) -> Report {
+        self.try_check_pull().unwrap()
+    }
+
+    pub fn try_check_pull(&self) -> Result<Report, String> {
+        submission::check_pull(
+            &self.registry.root(),
+            &self.submitted.root(),
+            REGISTRY,
+            PULL_REQUEST,
+            &self.outside,
+        )
+    }
+
+    /// The approval of what the pull request proposes right now.
+    pub fn request(&self, authorization: Authorization) -> Request {
+        Request {
+            repository: REGISTRY.into(),
+            pull_request: PULL_REQUEST,
+            head: HEAD.into(),
+            candidate: self.check_pull().candidate,
+            authorization,
+            run: RUN,
+        }
+    }
+
+    pub fn approve(&self, request: &Request) -> Result<Approved, Vec<String>> {
+        submission::approve(
+            &self.registry.root(),
+            &self.submitted.root(),
+            request,
+            &self.outside,
+        )
+    }
+
+    #[track_caller]
+    pub fn refused(&self, request: &Request, problem: &str) {
+        let problems = self.approve(request).unwrap_err();
+        assert!(
+            problems.iter().any(|p| p.contains(problem)),
+            "no {problem:?} in {problems:#?}"
+        );
     }
 
     pub fn check_by(&self, submitter: u64) -> Report {

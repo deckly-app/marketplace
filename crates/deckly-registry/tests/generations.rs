@@ -85,7 +85,10 @@ fn a_published_release_cannot_change_or_disappear() {
         changed,
     );
     refuses(
-        |r| fs::remove_file(r.release(SKY, "0.0.1")).unwrap(),
+        |r| {
+            fs::remove_file(r.release(SKY, "0.0.1")).unwrap();
+            fs::remove_file(approval(&r.release(SKY, "0.0.1"))).unwrap();
+        },
         "com.example.sky 0.0.1 is published but has no record",
     );
     refuses(
@@ -100,7 +103,9 @@ fn a_published_plugin_keeps_its_publisher() {
         |r| {
             edit(&r.plugin(SKY).join("plugin.json"), |p| {
                 p["publisher"]["id"] = "somebody".into()
-            })
+            });
+            approve_by_hand(&r.release(SKY, "0.0.1"));
+            approve_by_hand(&r.release(SKY, "0.0.2"));
         },
         "com.example.sky is published with another publisher",
     );
@@ -126,6 +131,8 @@ fn a_published_plugin_keeps_its_repository() {
                 let text = fs::read_to_string(&file).unwrap();
                 fs::write(&file, text.replace(old, "somebody/sky")).unwrap();
             }
+            approve_by_hand(&r.release(SKY, "0.0.1"));
+            approve_by_hand(&r.release(SKY, "0.0.2"));
         },
         "com.example.sky is published from another repository",
     );

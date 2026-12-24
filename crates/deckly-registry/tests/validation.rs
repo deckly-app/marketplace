@@ -339,7 +339,7 @@ fn invalid_releases_do_not_claim_packages_or_check_images() {
         edit(&registry.release(SKY, "0.0.2"), |r| {
             r["packages"][0]["sha256"] = "a".repeat(64).into();
         });
-        edit(&registry.release(SKY, "0.0.1"), |r| {
+        edit_only(&registry.release(SKY, "0.0.1"), |r| {
             r["packages"][0]["sha256"] = "a".repeat(64).into();
             r["media"]["icon"]["file"] = "missing.png".into();
             change(r);

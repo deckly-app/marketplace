@@ -149,8 +149,10 @@ fn the_publisher_owns_the_id_and_the_repository() {
     let plugin = |change: fn(&mut serde_json::Value)| {
         with(|s| edit(&s.submitted.plugin(SKY).join("plugin.json"), change))
     };
-    plugin(|p| p["publisher"] = json!({"id": "newcomer", "name": "Newcomer"}))
-        .blocked(Publisher, "changes the publisher");
+    plugin(|p| p["publisher"] = json!({"id": "newcomer", "name": "Newcomer"})).blocked(
+        Check::Record,
+        "moving a plugin needs a separate transfer review",
+    );
     plugin(|p| p["publisher"]["id"] = "newcomer".into()).blocked(
         Publisher,
         "no maintainer has confirmed the publisher newcomer",
