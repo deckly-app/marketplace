@@ -423,6 +423,7 @@ Add a line after each one.
 
 | Date | Commit | Command | Observed |
 | --- | --- | --- | --- |
+| 2026-12-25 | `0fab973` | The one above, on Linux | Both tests passed in under a second. The clients did what sections 5 and 8 say. The gaps 1 to 5 are real. The `jq`, `validate`, `generate` and `publish` commands of this page were run by hand on a copy of the drill's folders |
 
 **Not rehearsed for real:**
 
