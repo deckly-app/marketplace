@@ -489,3 +489,62 @@ fn signed_documents_must_belong_to_the_generated_catalog() {
     fs::write(second.join("media/extra.png"), b"x").unwrap();
     setup.refused(&second, &setup.sign(1, &second), "media/extra.png");
 }
+
+/// Generation 1 published, a reader that has it, and generation 2 generated.
+fn started() -> (Setup, PathBuf, PathBuf, Server, Reader) {
+    let setup = Setup::new();
+    let first = setup.generate("first");
+    setup.publish(&first, &setup.sign(1, &first));
+    let server = Server::start(&setup.site);
+    let reader = Reader::new(&setup.authority);
+    assert_eq!(reader.read(&server).unwrap().generation, 1);
+    setup.change();
+    let second = setup.generate("second");
+    (setup, first, second, server, reader)
+}
+
+/// Both a reader that had generation 1 and a new one still read it.
+#[track_caller]
+fn still_first(setup: &Setup, server: &Server, reader: &Reader) {
+    assert_eq!(reader.copy().read(server).unwrap().generation, 1);
+    let new = Reader::new(&setup.authority);
+    assert_eq!(new.read(server).unwrap().generation, 1);
+}
+
+/// Clients ask for the next root before anything else: a wrong one would
+/// stop them all, and could never be corrected.
+#[test]
+fn a_root_that_does_not_follow_is_refused() {
+    let (mut setup, _, second, server, reader) = started();
+    let signed = setup.sign(2, &second);
+    let mut garbage = signed.clone();
+    garbage.insert("trust/2.root.json".into(), b"hello".to_vec());
+    setup.refused(&second, &garbage, "trust/2.root.json is not valid");
+
+    let mut copied = signed.clone();
+    let first_root = signed["trust/1.root.json"].clone();
+    copied.insert("trust/2.root.json".into(), first_root);
+    setup.refused(&second, &copied, "trust/2.root.json is version 1");
+
+    let mut other = setup.authority.clone();
+    other.environment = "production".into();
+    other.issue_root().unwrap();
+    let elsewhere = other.publish(&edition(2, &second)).unwrap();
+    setup.refused(&second, &elsewhere, "trust/2.root.json is for production");
+    still_first(&setup, &server, &reader);
+
+    // The right one is still possible.
+    setup.authority.issue_root().unwrap();
+    setup.publish(&second, &setup.sign(2, &second));
+    assert_eq!(reader.read(&server).unwrap().generation, 2);
+}
+
+#[test]
+fn an_oversized_root_is_refused() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    let mut signed = setup.sign(1, &generated);
+    let root = signed.get_mut("trust/1.root.json").unwrap();
+    root.extend(vec![b' '; 70_000]);
+    setup.refused(&generated, &signed, "larger than 65536 bytes");
+}

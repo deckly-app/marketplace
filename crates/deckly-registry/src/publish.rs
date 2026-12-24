@@ -31,10 +31,15 @@ const PUBLISHER: &str = "catalog-publisher";
 pub type Files = BTreeMap<String, Vec<u8>>;
 
 /// One file to put on the host, by its path relative to the base address.
-#[derive(Debug)]
 pub struct Upload {
     pub path: String,
     pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for Upload {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} ({} bytes)", self.path, self.bytes.len())
+    }
 }
 
 /// What one publication adds to a host, in the order that keeps the host
@@ -372,10 +377,10 @@ impl Documents {
                         problems.push(format!("{path} does not have the content of its name"));
                     }
                 }
-                Some(Kind::Document(n, role)) if role == "root" => roots.push(n),
                 Some(_) if bytes.len() as u64 > MAX_DOCUMENT_BYTES => {
                     problems.push(format!("{path}: larger than {MAX_DOCUMENT_BYTES} bytes"));
                 }
+                Some(Kind::Document(n, role)) if role == "root" => roots.push(n),
                 Some(_) => {}
                 None => problems.push(format!(
                     "{path}: is not a signed document or the signed catalog"
@@ -393,6 +398,7 @@ impl Documents {
         if !problems.is_empty() {
             return Err(problems);
         }
+        check_roots(signed, count)?;
 
         let mut listed = vec![TIMESTAMP.to_string()];
         let found = (|| -> Result<(u64, u64), String> {
@@ -446,6 +452,54 @@ impl Documents {
             generation,
             roots: count,
         })
+    }
+}
+
+/// What a root says about itself. Clients ask for the next root before
+/// anything else, so a wrong one would stop them all; its signatures are
+/// checked with the rest of the publication.
+#[derive(Deserialize)]
+struct RootFields {
+    #[serde(rename = "_type")]
+    kind: String,
+    version: u64,
+    #[serde(rename = "x-deckly-environment")]
+    environment: Option<String>,
+}
+
+/// Each root is a root, has the version of its name and is for the same
+/// clients as the first one.
+fn check_roots(signed: &Files, count: u64) -> Result<(), Vec<String>> {
+    let mut problems = Vec::new();
+    let mut first = None;
+    for n in 1..=count {
+        let path = format!("{TRUST}{n}.root.json");
+        let root: RootFields = match document(signed, &path) {
+            Ok(root) => root,
+            Err(e) => {
+                problems.push(e);
+                continue;
+            }
+        };
+        if root.kind != "root" {
+            problems.push(format!("{path} is not a root"));
+        }
+        if root.version != n {
+            problems.push(format!("{path} is version {}", root.version));
+        }
+        let environment = root.environment.unwrap_or_default();
+        match &first {
+            None => first = Some(environment),
+            Some(first) if *first != environment => problems.push(format!(
+                "{path} is for {environment:.32}, but {TRUST}1.root.json for {first:.32}"
+            )),
+            Some(_) => {}
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
     }
 }
 
