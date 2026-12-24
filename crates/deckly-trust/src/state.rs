@@ -1,7 +1,7 @@
 //! Files in the store's folder. Each one is replaced as a whole.
 
 use crate::verify::{MAX_DOCUMENTS, MAX_METADATA_BYTES, MAX_ROOTS};
-use deckly_catalog::limits::MAX_CATALOG_BYTES;
+use deckly_catalog::limits::{MAX_CATALOG_BYTES, MAX_REVOCATIONS_BYTES};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, TryLockError};
@@ -10,10 +10,13 @@ use std::path::Path;
 
 const LOCK: &str = "refresh.lock";
 const FORMAT: u32 = 1;
-/// The largest catalog and documents. JSON text at most doubles in a string:
+/// The largest catalog, revocations and documents. JSON text at most doubles in a string:
 /// only its quotes, backslashes and line breaks are escaped.
-const MAX_BYTES: u64 =
-    2 * (MAX_CATALOG_BYTES + (MAX_ROOTS + MAX_DOCUMENTS) as u64 * MAX_METADATA_BYTES) + 1024 * 1024;
+const MAX_BYTES: u64 = 2
+    * (MAX_CATALOG_BYTES
+        + MAX_REVOCATIONS_BYTES
+        + (MAX_ROOTS + MAX_DOCUMENTS) as u64 * MAX_METADATA_BYTES)
+    + 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Envelope<T> {

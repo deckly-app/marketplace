@@ -2,7 +2,8 @@
 //!
 //! The registry is a folder of records, one plugin per folder:
 //! `plugins/<id>/plugin.json`, `plugins/<id>/releases/<version>.json`,
-//! `plugins/<id>/approvals/<version>.json` and `plugins/<id>/media/`. See `docs/registry.md`.
+//! `plugins/<id>/approvals/<version>.json`, `plugins/<id>/states/<n>.json` and
+//! `plugins/<id>/media/`. See `docs/registry.md`.
 
 mod approval;
 mod clients;
@@ -11,6 +12,7 @@ mod image;
 pub mod publish;
 mod read;
 mod record;
+mod state;
 pub mod submission;
 mod write;
 
@@ -18,11 +20,16 @@ pub use approval::Authorization;
 pub use write::write;
 
 use approval::Approval;
-use deckly_catalog::limits::{MAX_CATALOG_BYTES, MAX_LISTINGS, MAX_RELEASES, MAX_TARGETS};
-use deckly_catalog::{CATALOG_FILE, Catalog, FORMAT, Listing, Publisher};
+use deckly_catalog::limits::{
+    MAX_CATALOG_BYTES, MAX_LISTINGS, MAX_RELEASES, MAX_REVOCATIONS_BYTES, MAX_TARGETS,
+};
+use deckly_catalog::{
+    CATALOG_FILE, Catalog, FORMAT, Listing, Publisher, REVOCATIONS_FILE, Revocations, Withheld,
+};
 use identity::Identities;
 use record::Review;
 use semver::Version;
+use state::{State, States};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -52,7 +59,7 @@ const MAX_PROBLEM_BYTES: usize = 1024;
 pub struct Snapshot {
     /// Plugins in the registry, listed or not.
     pub plugins: usize,
-    /// Approved releases.
+    /// Approved releases that are not revoked.
     pub releases: usize,
     /// Generated files by path relative to the catalog's base address.
     documents: BTreeMap<String, Vec<u8>>,
@@ -61,22 +68,75 @@ pub struct Snapshot {
     images: BTreeMap<String, (PathBuf, record::Image)>,
     /// Every plugin with every candidate, whatever its review state.
     records: Vec<Listing>,
+    /// The later decisions about each plugin.
+    states: BTreeMap<String, States>,
+    revocations: Revocations,
 }
 
 impl Snapshot {
     /// Checks that this snapshot can follow the published catalog in the
     /// file `previous`: what was approved once keeps its identity, even
-    /// after the approval is withdrawn.
+    /// after the approval is withdrawn, and a published state keeps its
+    /// record. The revocations are read from the same folder.
     pub fn check_follows(&self, previous: &Path) -> Result<(), Vec<String>> {
         let catalog = read::file(previous, MAX_CATALOG_BYTES)
             .and_then(|bytes| Catalog::parse(&bytes))
             .map_err(|e| vec![format!("{}: {e}", previous.display())])?;
-        let problems = identity::changes(&catalog.listings, &self.records);
+        let path = previous.with_file_name(REVOCATIONS_FILE);
+        let revocations = read::file(&path, MAX_REVOCATIONS_BYTES)
+            .and_then(|bytes| Revocations::parse(&bytes))
+            .map_err(|e| vec![format!("{}: {e}", path.display())])?;
+        let mut problems = identity::changes(catalog.all(), &self.records);
+        problems.extend(self.lost_states(&catalog));
+        for old in &revocations.revocations {
+            if !self.revocations.revocations.contains(old) {
+                problems.push(format!(
+                    "{} {} is published as revoked, but its record changed or is gone",
+                    old.id, old.version
+                ));
+            }
+        }
+        problems.truncate(MAX_PROBLEMS);
         if problems.is_empty() {
             Ok(())
         } else {
             Err(problems)
         }
+    }
+
+    /// The published states without the record that set them.
+    fn lost_states(&self, published: &Catalog) -> Vec<String> {
+        let withheld = |state, list: &'_ [Withheld]| -> Vec<_> {
+            list.iter()
+                .filter(|w| {
+                    let states = self.states.get(&w.listing.id);
+                    !states.is_some_and(|s| s.was_set(state, &w.since, &w.reason, None))
+                })
+                .map(|w| w.listing.id.clone())
+                .collect()
+        };
+        let deprecated = published.all().filter(|listing| {
+            listing.deprecated.as_ref().is_some_and(|d| {
+                let states = self.states.get(&listing.id);
+                let instead = d.replacement.as_ref();
+                !states.is_some_and(|s| s.was_set(State::Deprecated, &d.since, &d.reason, instead))
+            })
+        });
+        [
+            ("unlisted", withheld(State::Unlisted, &published.unlisted)),
+            (
+                "suspended",
+                withheld(State::Suspended, &published.suspended),
+            ),
+            ("deprecated", deprecated.map(|l| l.id.clone()).collect()),
+        ]
+        .into_iter()
+        .flat_map(|(state, ids)| {
+            ids.into_iter().map(move |id| {
+                format!("{id} is published as {state}, but the record of that changed or is gone")
+            })
+        })
+        .collect()
     }
 }
 
@@ -89,7 +149,12 @@ pub fn load(root: &Path) -> Result<Snapshot, Vec<String>> {
         identities: Identities::default(),
         snapshot: Snapshot::default(),
     };
-    let mut listings = Vec::new();
+    let mut catalog = Catalog {
+        format: FORMAT,
+        listings: Vec::new(),
+        unlisted: Vec::new(),
+        suspended: Vec::new(),
+    };
     let Some(plugins) = loader.entries(&root.join("plugins"), MAX_LISTINGS) else {
         return Err(loader.problems);
     };
@@ -98,23 +163,33 @@ pub fn load(root: &Path) -> Result<Snapshot, Vec<String>> {
             break;
         }
         loader.snapshot.plugins += 1;
-        listings.extend(loader.plugin(&dir));
+        if let Some(listing) = loader.plugin(&dir) {
+            loader.place(listing, &mut catalog);
+        }
     }
+    loader.replacements();
     if !loader.problems.is_empty() {
         return Err(loader.problems);
     }
 
-    let releases = listings.iter().map(|l| l.releases.len()).sum();
-    listings.retain(|l| !l.releases.is_empty());
-    listings.sort_by(|a, b| a.id.cmp(&b.id));
-    let catalog = Catalog {
-        format: FORMAT,
-        listings,
-    };
+    let releases = catalog.all().map(|l| l.releases.len()).sum();
+    catalog.listings.sort_by(|a, b| a.id.cmp(&b.id));
+    for withheld in [&mut catalog.unlisted, &mut catalog.suspended] {
+        withheld.sort_by(|a, b| a.listing.id.cmp(&b.listing.id));
+    }
     let index = serde_json::to_vec(&catalog).map_err(|e| vec![e.to_string()])?;
     // What a client would refuse is never published.
     Catalog::parse(&index).map_err(|e| vec![e])?;
     let mut snapshot = loader.snapshot;
+    let revoked = &mut snapshot.revocations.revocations;
+    for states in snapshot.states.values() {
+        revoked.extend(states.revoked.values().cloned());
+    }
+    let revocations = serde_json::to_vec(&snapshot.revocations).map_err(|e| vec![e.to_string()])?;
+    Revocations::parse(&revocations).map_err(|e| vec![e])?;
+    snapshot
+        .documents
+        .insert(REVOCATIONS_FILE.into(), revocations);
     snapshot.releases = releases;
     snapshot.documents.insert(CATALOG_FILE.into(), index);
     Ok(snapshot)
@@ -146,11 +221,58 @@ impl Loader<'_> {
             .ok()
     }
 
+    /// Puts a listing where its state says. A suspension also hides that it
+    /// is unlisted: users with a copy have to see the reason.
+    fn place(&self, listing: Listing, catalog: &mut Catalog) {
+        if listing.releases.is_empty() {
+            return;
+        }
+        let states = self.snapshot.states.get(&listing.id);
+        let state = |pick: fn(&States) -> Option<&state::Since>| states.and_then(pick);
+        let (since, list) = if let Some(since) = state(|s| s.suspended.as_ref()) {
+            (since, &mut catalog.suspended)
+        } else if let Some(since) = state(|s| s.unlisted.as_ref()) {
+            (since, &mut catalog.unlisted)
+        } else {
+            catalog.listings.push(listing);
+            return;
+        };
+        list.push(Withheld {
+            since: since.since.clone(),
+            reason: since.reason.clone(),
+            listing,
+        });
+    }
+
+    /// Each plugin to use instead of a deprecated one has a record here.
+    fn replacements(&mut self) {
+        let missing: Vec<_> = self
+            .snapshot
+            .states
+            .iter()
+            .filter_map(|(id, states)| {
+                let other = states.deprecated.as_ref()?.replacement.as_ref()?;
+                let known = self.snapshot.records.iter().any(|r| r.id == *other);
+                (!known).then(|| (id.clone(), other.clone()))
+            })
+            .collect();
+        for (id, other) in missing {
+            let folder = self.root.join("plugins").join(id).join(state::FOLDER);
+            self.problem(&folder, format!("the replacement {other} has no record"));
+        }
+    }
+
     fn plugin(&mut self, dir: &Path) -> Option<Listing> {
         for path in self.entries(dir, 16)? {
-            if !["plugin.json", "releases", "approvals", "media"]
-                .iter()
-                .any(|name| path.ends_with(name))
+            if ![
+                "plugin.json",
+                "releases",
+                "approvals",
+                "media",
+                state::FOLDER,
+            ]
+            .iter()
+            .any(|name| path.ends_with(name))
             {
                 self.problem(&path, "unexpected file");
                 return None;
@@ -175,6 +297,7 @@ impl Loader<'_> {
             },
             badge: plugin.badge,
             repository: plugin.repository,
+            deprecated: None,
             releases: Vec::new(),
         };
         let mut problems = listing.problems();
@@ -194,15 +317,23 @@ impl Loader<'_> {
             return None;
         }
 
+        let states = match States::read(dir, &listing.id) {
+            Ok(states) => states,
+            Err((path, problem)) => {
+                self.problem(&path, problem);
+                return None;
+            }
+        };
         let mut record = listing.clone();
+        listing.deprecated.clone_from(&states.deprecated);
         let approvals = self.approvals(dir, &listing)?;
         for path in self.entries(&dir.join("releases"), MAX_RELEASES)? {
             if self.problems.len() == MAX_PROBLEMS {
                 break;
             }
-            match self.release(dir, &path, &listing, &approvals) {
-                Ok((review, release)) => {
-                    if review == Review::Approved {
+            match self.release(dir, &path, &listing, &approvals, &states) {
+                Ok((listed, release)) => {
+                    if listed {
                         listing.releases.push(release.clone());
                     }
                     record.releases.push(release);
@@ -223,7 +354,18 @@ impl Loader<'_> {
                 self.problem(&path, "there is no record of this release");
             }
         }
+        for version in states.revoked.keys() {
+            if !dir
+                .join("releases")
+                .join(format!("{version}.json"))
+                .exists()
+            {
+                let problem = format!("{version} is revoked, but there is no record of it");
+                self.problem(&dir.join(state::FOLDER), problem);
+            }
+        }
         listing.releases.sort_by(|a, b| b.version.cmp(&a.version));
+        self.snapshot.states.insert(record.id.clone(), states);
         self.snapshot.records.push(record);
         Some(listing)
     }
@@ -264,14 +406,16 @@ impl Loader<'_> {
         Some(approvals)
     }
 
-    /// Checks one release record, and keeps its files if it is approved.
+    /// Checks one release record, and keeps its files if it is approved and
+    /// not revoked. Returns whether it is, with the release.
     fn release(
         &mut self,
         dir: &Path,
         path: &Path,
         listing: &Listing,
         approvals: &BTreeMap<Version, (PathBuf, Approval)>,
-    ) -> Result<(Review, deckly_catalog::Release), Vec<String>> {
+        states: &States,
+    ) -> Result<(bool, deckly_catalog::Release), Vec<String>> {
         let bytes = read::file(path, read::MAX_RECORD_BYTES).map_err(|e| vec![e])?;
         let record: record::Release =
             serde_json::from_slice(&bytes).map_err(|e| vec![e.to_string()])?;
@@ -345,6 +489,9 @@ impl Loader<'_> {
             }
             _ => {}
         }
+        if let Some(problem) = states.problem(&release, approval.is_some()) {
+            return Err(vec![problem.into()]);
+        }
         // A candidate's images need not be in the registry.
         let media = dir.join("media");
         if record.review == Review::Approved {
@@ -356,8 +503,9 @@ impl Loader<'_> {
         if !conflicts.is_empty() {
             return Err(conflicts);
         }
-        if record.review != Review::Approved {
-            return Ok((record.review, release));
+        // A revocation wins over any approval.
+        if record.review != Review::Approved || states.revoked.contains_key(&release.version) {
+            return Ok((false, release));
         }
         for image in record.media.images() {
             self.snapshot
@@ -367,6 +515,6 @@ impl Loader<'_> {
         self.snapshot
             .documents
             .insert(release.details.details_path(), document);
-        Ok((record.review, release))
+        Ok((true, release))
     }
 }

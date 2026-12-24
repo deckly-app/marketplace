@@ -6,14 +6,14 @@
 //! host's own first root, and trusts no fixed one.
 
 use crate::publish::{
-    Files, MAX_DOCUMENT_BYTES, PUBLISH_AGAIN, PUBLISHER, TIMESTAMP, TRUST, host_file, local,
+    Contents, Files, MAX_DOCUMENT_BYTES, PUBLISH_AGAIN, SIGNED, TIMESTAMP, TRUST, host_file, local,
 };
-use deckly_catalog::CATALOG_FILE;
 use deckly_catalog::limits::MAX_CATALOG_BYTES;
+use deckly_catalog::{REVOCATIONS_FILE, Revocations};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
-use tough::schema::{PathPattern, PathSet};
+use tough::schema::{PathPattern, PathSet, RoleType, Root, Target, Targets};
 use tough::{
     Bytes, ExpirationEnforcement, IntoVec, Limits, Repository, RepositoryLoader, TargetName,
     Transport, TransportError, TransportErrorKind, TransportStream,
@@ -40,7 +40,12 @@ const ENVIRONMENTS: [&str; 2] = ["production", "test"];
 /// Verifies the host as it would be with `uploads` added: as a client that
 /// read the host's current publication sees it, if there is one, and as a
 /// client that starts now.
-pub fn check(site: &Path, uploads: &Files, published: bool, catalog: &[u8]) -> Result<(), String> {
+pub fn check(
+    site: &Path,
+    uploads: &Files,
+    published: bool,
+    contents: &Contents,
+) -> Result<(), String> {
     let planned = Host {
         site: Arc::new(site.to_path_buf()),
         uploads: Arc::new(uploads.clone()),
@@ -54,11 +59,14 @@ pub fn check(site: &Path, uploads: &Files, published: bool, catalog: &[u8]) -> R
         .map_err(|e| e.to_string())?
         .block_on(async {
             if published {
-                let (known, newest) = current(&planned, &first).await?;
+                let (known, newest, old) = current(&planned, &first).await?;
                 let next = load(&newest, planned.clone(), known.path(), Safe)
                     .await
                     .map_err(|e| format!("clients that read the host now would refuse it: {e}"))?;
-                rules(&next, &planned, catalog)
+                rules(&next, &planned, contents)
+                    .await
+                    .map_err(|e| format!("clients would refuse the publication: {e}"))?;
+                keeps_revocations(&old, &next, contents)
                     .await
                     .map_err(|e| format!("clients would refuse the publication: {e}"))?;
             }
@@ -66,7 +74,7 @@ pub fn check(site: &Path, uploads: &Files, published: bool, catalog: &[u8]) -> R
             let fresh = load(&first, planned.clone(), known.path(), Safe)
                 .await
                 .map_err(|e| format!("new clients would refuse the publication: {e}"))?;
-            rules(&fresh, &planned, catalog)
+            rules(&fresh, &planned, contents)
                 .await
                 .map_err(|e| format!("clients would refuse the publication: {e}"))
         })
@@ -82,7 +90,7 @@ use ExpirationEnforcement::{Safe, Unsafe};
 /// When the host's current publication is published again, its files that
 /// never change are put in place first: that repairs a host that lost one.
 /// Another publication never hides such a loss, even if it has the file too.
-async fn current(planned: &Host, first: &[u8]) -> Result<(TempDir, Vec<u8>), String> {
+async fn current(planned: &Host, first: &[u8]) -> Result<(TempDir, Vec<u8>, Repository), String> {
     // The timestamp is only uploaded when the host has another one.
     let again = !planned.uploads.contains_key(TIMESTAMP);
     let lasting = planned
@@ -110,11 +118,11 @@ async fn current(planned: &Host, first: &[u8]) -> Result<(TempDir, Vec<u8>), Str
         let known = folder()?;
         // Its dates do not matter: what counts is what clients saw.
         match load(first, host.clone(), known.path(), Unsafe).await {
-            Ok(_) => {
+            Ok(repository) => {
                 let newest = host
                     .read(&format!("{TRUST}{roots}.root.json"))?
                     .ok_or("the host's newest root is missing")?;
-                return Ok((known, newest));
+                return Ok((known, newest, repository));
             }
             Err(e) => drop(first_error.get_or_insert(e)),
         }
@@ -152,7 +160,7 @@ async fn load(
 /// What Deckly's client asks beyond TUF, which `tough` has checked: one
 /// list, so that the publisher refuses everything that clients refuse.
 /// `planned` has every root; `repository` was loaded from it.
-async fn rules(repository: &Repository, planned: &Host, catalog: &[u8]) -> Result<(), String> {
+async fn rules(repository: &Repository, planned: &Host, contents: &Contents) -> Result<(), String> {
     // Every root, not only the newest, is for one kind of client and asks
     // for consistent snapshots.
     let mut environment = None;
@@ -199,36 +207,11 @@ async fn rules(repository: &Repository, planned: &Host, catalog: &[u8]) -> Resul
         ));
     }
 
-    // Exactly one publisher, which may sign the catalog and nothing else,
-    // and no other role that signs it.
     let targets = &repository.targets().signed;
-    let publishers: Vec<_> = targets
-        .delegations
-        .iter()
-        .flat_map(|d| &d.roles)
-        .filter(|role| role.name == PUBLISHER)
-        .collect();
-    let [role] = publishers.as_slice() else {
-        return Err(format!("there has to be exactly one {PUBLISHER}"));
-    };
-    let only_catalog = matches!(&role.paths, PathSet::Paths(paths)
-        if paths.iter().map(PathPattern::value).eq([CATALOG_FILE]));
-    if !only_catalog {
-        return Err(format!("{PUBLISHER} may sign more than the catalog"));
-    }
-    let name = TargetName::new(CATALOG_FILE).map_err(|e| e.to_string())?;
-    if targets.targets_iter().filter(|(n, _)| **n == name).count() != 1 {
-        return Err("the catalog is not signed by exactly one role".into());
-    }
-    let publisher = role
-        .targets
-        .as_ref()
-        .ok_or(format!("{PUBLISHER} signed nothing"))?;
-    let entry = publisher
-        .signed
-        .targets
-        .get(&name)
-        .ok_or(format!("{PUBLISHER} does not sign the catalog"))?;
+    let [(publisher, entry), (revoker, _)] = [
+        signed_by(targets, SIGNED[0])?,
+        signed_by(targets, SIGNED[1])?,
+    ];
 
     // Dates: issued, not ahead of the clock, before everything expires; not
     // expired, and current for at most 30 days.
@@ -239,7 +222,8 @@ async fn rules(repository: &Repository, planned: &Host, catalog: &[u8]) -> Resul
     let expires = [
         repository.root().signed.expires,
         targets.expires,
-        publisher.signed.expires,
+        publisher.expires,
+        revoker.expires,
         repository.snapshot().signed.expires,
     ]
     .into_iter()
@@ -261,19 +245,101 @@ async fn rules(repository: &Repository, planned: &Host, catalog: &[u8]) -> Resul
         ));
     }
 
-    // The catalog is the generated one, which `Catalog::parse` accepted.
-    let bytes = repository
-        .read_target(&name)
-        .await
-        .map_err(describe)?
-        .ok_or("the catalog is missing")?
-        .into_vec()
-        .await
-        .map_err(describe)?;
-    if bytes != catalog {
-        return Err("the signed catalog is not the generated one".into());
+    // The files are the generated ones, which this program could parse.
+    for ((_, file), content) in SIGNED.iter().zip(contents) {
+        if read(repository, file).await? != *content {
+            return Err(format!("the signed {file} is not the generated one"));
+        }
     }
     Ok(())
+}
+
+/// What the only role with this name signed, and its entry for its file. It
+/// may sign nothing else, and no other role signs that file.
+fn signed_by<'a>(
+    targets: &'a Targets,
+    (name, file): (&str, &str),
+) -> Result<(&'a Targets, &'a Target), String> {
+    let roles: Vec<_> = targets
+        .delegations
+        .iter()
+        .flat_map(|d| &d.roles)
+        .filter(|role| role.name == name)
+        .collect();
+    let [role] = roles.as_slice() else {
+        return Err(format!("there has to be exactly one {name}"));
+    };
+    let only_file = matches!(&role.paths, PathSet::Paths(paths)
+        if paths.iter().map(PathPattern::value).eq([file]));
+    if !only_file {
+        return Err(format!("{name} may sign more than {file}"));
+    }
+    let target = TargetName::new(file).map_err(|e| e.to_string())?;
+    if targets
+        .targets_iter()
+        .filter(|(n, _)| **n == target)
+        .count()
+        != 1
+    {
+        return Err(format!("{file} is not signed by exactly one role"));
+    }
+    let signed = role
+        .targets
+        .as_ref()
+        .ok_or_else(|| format!("{name} signed nothing"))?;
+    let entry = signed.signed.targets.get(&target);
+    Ok((
+        &signed.signed,
+        entry.ok_or_else(|| format!("{name} does not sign {file}"))?,
+    ))
+}
+
+/// Clients never let the same signer take a revocation back.
+async fn keeps_revocations(
+    old: &Repository,
+    new: &Repository,
+    [_, revocations]: &Contents,
+) -> Result<(), String> {
+    if !same_signers(&old.root().signed, &new.root().signed) {
+        return Ok(());
+    }
+    let old = read(old, REVOCATIONS_FILE)
+        .await
+        .map_err(|e| format!("the host's {REVOCATIONS_FILE}: {e}. {PUBLISH_AGAIN}"))?;
+    let old = Revocations::parse(&old)?;
+    match Revocations::parse(revocations)?.missing_from(&old) {
+        Some(gone) => Err(format!(
+            "the revocation of {} {} is missing",
+            gone.id, gone.version
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Whether both roots trust the same keys for what is current.
+fn same_signers(old: &Root, new: &Root) -> bool {
+    [RoleType::Timestamp, RoleType::Snapshot]
+        .into_iter()
+        .all(|role| {
+            let keys = old.roles.get(&role);
+            keys == new.roles.get(&role)
+                && keys.is_none_or(|keys| {
+                    let mut ids = keys.keyids.iter();
+                    ids.all(|id| old.keys.get(id) == new.keys.get(id))
+                })
+        })
+}
+
+async fn read(repository: &Repository, file: &str) -> Result<Vec<u8>, String> {
+    let target = TargetName::new(file).map_err(|e| e.to_string())?;
+    repository
+        .read_target(&target)
+        .await
+        .map_err(describe)?
+        .ok_or_else(|| format!("{file} is missing"))?
+        .into_vec()
+        .await
+        .map_err(describe)
 }
 
 /// A short message without the address that only we use.

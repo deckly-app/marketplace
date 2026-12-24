@@ -9,7 +9,10 @@ use std::marker::PhantomData;
 pub const MAX_CATALOG_BYTES: u64 = 16 * 1024 * 1024;
 /// Largest details document.
 pub const MAX_DETAILS_BYTES: u64 = 256 * 1024;
+/// Largest `revocations.json`.
+pub const MAX_REVOCATIONS_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_LISTINGS: usize = 10_000;
+pub const MAX_REVOCATIONS: usize = 10_000;
 /// Releases of one plugin.
 pub const MAX_RELEASES: usize = 1_000;
 
@@ -21,6 +24,8 @@ pub const MAX_URL_BYTES: usize = 2048;
 /// Names, licenses, categories, tags and services.
 pub const MAX_NAME_CHARS: usize = 200;
 pub const MAX_SUMMARY_CHARS: usize = 200;
+/// Why a listing or a release is not on offer.
+pub const MAX_REASON_CHARS: usize = 500;
 /// Descriptions and changelogs.
 pub const MAX_LONG_TEXT_CHARS: usize = 5_000;
 /// One line of declared access.
@@ -94,6 +99,7 @@ macro_rules! list {
 }
 
 list!(listings, MAX_LISTINGS, "listings");
+list!(revocations, MAX_REVOCATIONS, "revocations");
 list!(releases, MAX_RELEASES, "releases");
 list!(categories, MAX_CATEGORIES, "categories");
 list!(tags, MAX_TAGS, "tags");

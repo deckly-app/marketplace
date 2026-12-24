@@ -2,10 +2,10 @@
 //! and for the publishing job. Its keys are made up on the spot, stay in
 //! memory and cannot be exported, so nothing it signs can outlive a test.
 
-use crate::{CATALOG_ROLE, ENVIRONMENT, ISSUED};
+use crate::{CATALOG_ROLE, ENVIRONMENT, ISSUED, REVOCATIONS_ROLE};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::Ed25519KeyPair;
-use deckly_catalog::CATALOG_FILE;
+use deckly_catalog::{CATALOG_FILE, REVOCATIONS_FILE, Revocations};
 use jiff::{SignedDuration, Timestamp as Time};
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
@@ -86,10 +86,11 @@ pub struct Edition {
     /// for longer, so that a renewal does not have to change them.
     pub expires: SystemTime,
     pub catalog: Vec<u8>,
+    pub revocations: Vec<u8>,
 }
 
 impl Edition {
-    /// Issued now and valid for a day.
+    /// Issued now and valid for a day, with nothing revoked.
     pub fn new(generation: u64, catalog: &[u8]) -> Self {
         let now = SystemTime::now();
         Self {
@@ -98,6 +99,7 @@ impl Edition {
             issued: now,
             expires: now + Duration::from_secs(24 * 60 * 60),
             catalog: catalog.to_vec(),
+            revocations: serde_json::to_vec(&Revocations::default()).unwrap_or_default(),
         }
     }
 }
@@ -119,9 +121,12 @@ pub struct Authority {
     pub snapshot: Option<TestKey>,
     /// The paths delegated to the publisher.
     pub paths: Vec<String>,
+    /// The paths delegated to the signer of revocations; without any, there
+    /// is no such role.
+    pub revocation_paths: Vec<String>,
     /// Whether the offline key also lists the catalog itself. It should not.
     pub targets_list_catalog: bool,
-    /// More roles after the publisher's, each with the files that it lists.
+    /// More roles after these two, each with the files that it lists.
     pub other_roles: Vec<(String, Vec<String>)>,
     /// Issue roots that do not ask for consistent snapshots. They should.
     pub inconsistent: bool,
@@ -163,6 +168,7 @@ impl Authority {
             timestamp: None,
             snapshot: None,
             paths: vec![CATALOG_FILE.into()],
+            revocation_paths: vec![REVOCATIONS_FILE.into()],
             targets_list_catalog: false,
             other_roles: Vec::new(),
             inconsistent: false,
@@ -224,11 +230,14 @@ impl Authority {
         let holder = KeyHolder::Root(self.describe_root(offline.get())?);
 
         let catalog_role = (CATALOG_ROLE.to_string(), self.paths.clone());
+        let revocations = (!self.revocation_paths.is_empty())
+            .then(|| (REVOCATIONS_ROLE.to_string(), self.revocation_paths.clone()));
         let publisher = key_id(&self.publisher)?;
         let delegations = Delegations {
             keys: HashMap::from([(publisher.clone().into(), self.publisher.public())]),
             roles: [&catalog_role]
                 .into_iter()
+                .chain(&revocations)
                 .chain(&self.other_roles)
                 .map(|(name, paths)| {
                     let paths = paths.iter().map(PathPattern::new);
@@ -243,19 +252,19 @@ impl Authority {
                 })
                 .collect::<Result<_>>()?,
         };
-        let sha256 = deckly_catalog::sha256(&edition.catalog);
-        let entry = Target {
-            length: edition.catalog.len() as u64,
-            hashes: Hashes {
-                sha256: serde_json::from_value(sha256.clone().into())?,
+        let issued = Time::try_from(edition.issued)?.to_string();
+        let describe = |bytes: &[u8]| -> Result<Target> {
+            Ok(Target {
+                length: bytes.len() as u64,
+                hashes: Hashes {
+                    sha256: serde_json::from_value(deckly_catalog::sha256(bytes).into())?,
+                    _extra: HashMap::new(),
+                },
+                custom: HashMap::from([(ISSUED.into(), issued.clone().into())]),
                 _extra: HashMap::new(),
-            },
-            custom: HashMap::from([(
-                ISSUED.into(),
-                Time::try_from(edition.issued)?.to_string().into(),
-            )]),
-            _extra: HashMap::new(),
+            })
         };
+        let entry = describe(&edition.catalog)?;
         let mut targets = Targets::new(SPEC.into(), offline, self.expires);
         targets.delegations = Some(delegations.clone());
         if self.targets_list_catalog {
@@ -263,21 +272,31 @@ impl Authority {
         }
         let targets = Document::new(targets, holder.clone(), &self.targets)?;
         let mut meta = HashMap::from([("targets.json".into(), self.describe(&targets))]);
-        let mut files = Files::from([
-            (format!("{sha256}.{CATALOG_FILE}"), edition.catalog.clone()),
-            targets.file(),
-        ]);
+        let mut files = Files::from([named(CATALOG_FILE, &edition.catalog), targets.file()]);
+        if revocations.is_some() {
+            files.extend([named(REVOCATIONS_FILE, &edition.revocations)]);
+        }
 
         let catalog = [CATALOG_FILE.to_string()];
+        let revoked = [REVOCATIONS_FILE.to_string()];
+        let revocations = revocations.iter().map(|(name, _)| (name, &revoked[..]));
         let others = self
             .other_roles
             .iter()
             .map(|(name, l)| (name, l.as_slice()));
-        for (name, listed) in [(&catalog_role.0, &catalog[..])].into_iter().chain(others) {
+        for (name, listed) in [(&catalog_role.0, &catalog[..])]
+            .into_iter()
+            .chain(revocations)
+            .chain(others)
+        {
             let mut role = Targets::new(SPEC.into(), generation, self.expires);
             role.delegations = None;
             for path in listed {
-                role.add_target(TargetName::new(path)?, entry.clone());
+                let entry = match path.as_str() {
+                    REVOCATIONS_FILE => describe(&edition.revocations)?,
+                    _ => entry.clone(),
+                };
+                role.add_target(TargetName::new(path)?, entry);
             }
             let role = DelegatedTargets {
                 name: name.clone(),
@@ -365,6 +384,12 @@ impl Authority {
 }
 
 const SPEC: &str = "1.0.0";
+
+/// A file as it is published: under the hash of its content.
+fn named(name: &str, bytes: &[u8]) -> (String, Vec<u8>) {
+    let sha256 = deckly_catalog::sha256(bytes);
+    (format!("{sha256}.{name}"), bytes.to_vec())
+}
 
 fn key_id(key: &TestKey) -> Result<Vec<u8>> {
     Ok(key.public().key_id()?.into_vec())

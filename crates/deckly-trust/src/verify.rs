@@ -1,19 +1,20 @@
 //! Verification by `tough`, an implementation of The Update Framework. This
-//! module only gives it files and picks the catalog out of the result.
+//! module only gives it files and picks the catalog and the revocations out
+//! of the result.
 
-use crate::{CATALOG_ROLE, ISSUED, Snapshot, TrustRoot};
-use deckly_catalog::limits::MAX_CATALOG_BYTES;
-use deckly_catalog::{CATALOG_FILE, Catalog};
+use crate::{CATALOG_ROLE, ISSUED, REVOCATIONS_ROLE, Snapshot, TrustRoot};
+use deckly_catalog::limits::{MAX_CATALOG_BYTES, MAX_REVOCATIONS_BYTES};
+use deckly_catalog::{CATALOG_FILE, Catalog, REVOCATIONS_FILE, Revocations};
 use jiff::Timestamp as Time;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
-use tough::schema::{PathPattern, PathSet};
+use tough::schema::{PathPattern, PathSet, Target, Targets};
 use tough::{
-    Bytes, ExpirationEnforcement, IntoVec, Limits, RepositoryLoader, TargetName, Transport,
-    TransportError, TransportErrorKind, TransportStream,
+    Bytes, ExpirationEnforcement, IntoVec, Limits, Repository, RepositoryLoader, TargetName,
+    Transport, TransportError, TransportErrorKind, TransportStream,
 };
 use url::Url;
 
@@ -49,6 +50,8 @@ pub fn next_root(root: &TrustRoot) -> String {
 pub fn read_limited(path: &str, source: impl Read) -> Result<Vec<u8>, String> {
     let max = if path.starts_with(TRUST) {
         MAX_METADATA_BYTES
+    } else if path.ends_with(REVOCATIONS_FILE) {
+        MAX_REVOCATIONS_BYTES
     } else {
         MAX_CATALOG_BYTES
     };
@@ -157,52 +160,21 @@ async fn load(
     }
 
     let targets = &repository.targets().signed;
-    let publishers: Vec<_> = targets
-        .delegations
-        .iter()
-        .flat_map(|d| &d.roles)
-        .filter(|role| role.name == CATALOG_ROLE)
-        .collect();
-    let [role] = publishers.as_slice() else {
-        return Err("there has to be exactly one publisher of the catalog".into());
-    };
-    let only_catalog = matches!(&role.paths, PathSet::Paths(paths)
-        if paths.iter().map(PathPattern::value).eq([CATALOG_FILE]));
-    if !only_catalog {
-        return Err("the publisher may sign more than the catalog".into());
-    }
-    let publisher = role
-        .targets
-        .as_ref()
-        .ok_or("the publisher signed nothing")?;
-    let name = TargetName::new(CATALOG_FILE).map_err(|e| e.to_string())?;
-    let entry = publisher
-        .signed
-        .targets
-        .get(&name)
-        .ok_or("the publisher did not sign a catalog")?;
-    // `tough` takes the first role that lists it, whichever that is.
-    if targets.targets_iter().filter(|(n, _)| **n == name).count() != 1 {
-        return Err("the catalog is also signed by another role".into());
-    }
+    let (publisher, entry) = signed_by(targets, CATALOG_ROLE, CATALOG_FILE)?;
+    let (revoker, _) = signed_by(targets, REVOCATIONS_ROLE, REVOCATIONS_FILE)?;
     let issued: Time = entry
         .custom
         .get(ISSUED)
         .and_then(|v| v.as_str())
         .and_then(|text| text.parse().ok())
         .ok_or("the catalog has no issue time")?;
-    let bytes = repository
-        .read_target(&name)
-        .await
-        .map_err(describe)?
-        .ok_or("the catalog is missing")?
-        .into_vec()
-        .await
-        .map_err(describe)?;
+    let bytes = file(&repository, CATALOG_FILE).await?;
+    let revocations = Revocations::parse(&file(&repository, REVOCATIONS_FILE).await?)?;
     let expires = [
         repository.root().signed.expires,
         targets.expires,
-        publisher.signed.expires,
+        publisher.expires,
+        revoker.expires,
         repository.snapshot().signed.expires,
     ]
     .into_iter()
@@ -210,10 +182,66 @@ async fn load(
     Ok(Snapshot {
         catalog: Catalog::parse(&bytes)?,
         bytes,
-        generation: publisher.signed.version.get(),
+        revocations,
+        generation: publisher.version.get(),
         issued: issued.into(),
         expires: expires.into(),
     })
+}
+
+/// What the only role with this name signed, and its entry for `file`. The
+/// role may sign that file and no other, and no other role may list it.
+fn signed_by<'a>(
+    targets: &'a Targets,
+    name: &str,
+    file: &str,
+) -> Result<(&'a Targets, &'a Target), String> {
+    let roles: Vec<_> = targets
+        .delegations
+        .iter()
+        .flat_map(|d| &d.roles)
+        .filter(|role| role.name == name)
+        .collect();
+    let [role] = roles.as_slice() else {
+        return Err(format!("there has to be exactly one {name}"));
+    };
+    let only_file = matches!(&role.paths, PathSet::Paths(paths)
+        if paths.iter().map(PathPattern::value).eq([file]));
+    if !only_file {
+        return Err(format!("{name} may sign more than {file}"));
+    }
+    let signed = role
+        .targets
+        .as_ref()
+        .ok_or_else(|| format!("{name} signed nothing"))?;
+    let target = TargetName::new(file).map_err(|e| e.to_string())?;
+    let entry = signed
+        .signed
+        .targets
+        .get(&target)
+        .ok_or_else(|| format!("{name} did not sign {file}"))?;
+    // `tough` takes the first role that lists it, whichever that is.
+    if targets
+        .targets_iter()
+        .filter(|(n, _)| **n == target)
+        .count()
+        != 1
+    {
+        return Err(format!("{file} is also signed by another role"));
+    }
+    Ok((&signed.signed, entry))
+}
+
+async fn file(repository: &Repository, name: &str) -> Result<Vec<u8>, String> {
+    let target = TargetName::new(name).map_err(|e| e.to_string())?;
+    repository
+        .read_target(&target)
+        .await
+        .map_err(describe)?
+        .ok_or_else(|| format!("{name} is missing"))?
+        .into_vec()
+        .await
+        .map_err(describe)
 }
 
 /// A short message without the address that only we use.

@@ -2,7 +2,7 @@
 
 use crate::trust::Position;
 use crate::{Snapshot, Store};
-use deckly_catalog::{Offer, Package, Publisher, Release};
+use deckly_catalog::{Offer, Package, Publisher, Release, Withheld};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime};
@@ -43,11 +43,33 @@ impl Fresh {
     /// Allows a new install or update of `offer`, which may come from an
     /// older snapshot. An error when this one has expired or was replaced,
     /// or does not list exactly that release and package from the same
-    /// publisher.
+    /// publisher. The error names a suspension or revocation.
     pub fn authorize(&self, offer: &Offer) -> Result<Authorization, String> {
+        self.allow(offer, &[])
+    }
+
+    /// The same for a plugin that the user already has. This also allows an
+    /// update of one that is no longer listed.
+    pub fn authorize_update(&self, offer: &Offer) -> Result<Authorization, String> {
+        self.allow(offer, &self.snapshot.catalog.unlisted)
+    }
+
+    fn allow(&self, offer: &Offer, unlisted: &[Withheld]) -> Result<Authorization, String> {
         self.validity.check()?;
-        let listing = self.snapshot.catalog.listings.iter().find(|listing| {
-            listing.id == offer.listing.id
+        let id = &offer.listing.id;
+        if let Some(revoked) = self.snapshot.revocations.of(&offer.package.sha256) {
+            return Err(format!(
+                "{id} {} is revoked: {}",
+                offer.release.version, revoked.reason
+            ));
+        }
+        let catalog = &self.snapshot.catalog;
+        if let Some(suspended) = catalog.suspended.iter().find(|w| w.listing.id == *id) {
+            return Err(format!("{id} is suspended: {}", suspended.reason));
+        }
+        let unlisted = unlisted.iter().map(|w| &w.listing);
+        let listing = catalog.listings.iter().chain(unlisted).find(|listing| {
+            listing.id == *id
                 && listing.publisher.id == offer.listing.publisher.id
                 && listing.repository == offer.listing.repository
         });
@@ -58,8 +80,8 @@ impl Fresh {
         });
         let (listing, release, package) = current.ok_or_else(|| {
             format!(
-                "{} {} has changed or is no longer listed",
-                offer.listing.id, offer.release.version
+                "{id} {} has changed or is no longer listed",
+                offer.release.version
             )
         })?;
         Ok(Authorization {

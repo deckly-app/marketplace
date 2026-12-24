@@ -22,6 +22,7 @@ pub use report::{Check, Finding, MARKER, Report, Status};
 use crate::approval::Superseded;
 use crate::read;
 use crate::record::{self, Review};
+use crate::state::{self, States};
 use checks::Checker;
 use pull::Pull;
 use report::{Facts, Proposal};
@@ -207,6 +208,15 @@ fn report(
                 Check::Record,
                 format!("{}: removed, or not a regular file", change.path),
             );
+        } else if own.is_some_and(|path| path.split('/').next() == Some(state::FOLDER)) {
+            report.block(
+                Check::Record,
+                format!(
+                    "{}: only maintainers record the state of a listing or release, apart from \
+                     any submission",
+                    change.path
+                ),
+            );
         } else if !expected {
             report.block(
                 Check::Record,
@@ -238,6 +248,17 @@ fn report(
     report.version = Some(release.version.to_string());
 
     let (known, published) = published(&old)?;
+    let states = States::read(&old, id).map_err(|(path, e)| format!("{}: {e}", path.display()))?;
+    if let Some(suspended) = &states.suspended {
+        report.block(
+            Check::Record,
+            format!(
+                "the plugin is suspended since {}, and takes no new release until a maintainer \
+                 lifts that: {}",
+                suspended.since, suspended.reason
+            ),
+        );
+    }
     if let Some(pull) = pull {
         let publisher = known.as_ref().map(|k| k.publisher.id.as_str());
         match pull.older(outside, policy, id, publisher) {
@@ -272,10 +293,11 @@ fn report(
         pushed_by: pull.map(|p| p.pushed_by),
         plugin: &plugin,
         release: &release,
-        // The newest one: it is what users have now.
+        // The newest one: it is what users have now. Never a revoked one:
+        // what is wrong with it would not show as a change.
         last: published
             .iter()
-            .filter(|r| r.review == Review::Approved)
+            .filter(|r| r.review == Review::Approved && !states.revoked.contains_key(&r.version))
             .max_by(|a, b| a.version.cmp(&b.version)),
     };
     let others = others(registry, id)?;
