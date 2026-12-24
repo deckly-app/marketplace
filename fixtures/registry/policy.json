@@ -6,5 +6,7 @@
     "deckly": { "account": 100, "submitters": [101], "deckly": true },
     "example-sky-labs": { "account": 200, "submitters": [201] },
     "example-tabletop": { "account": 300 }
-  }
+  },
+  "maintainers": [11, 12, 101],
+  "owner": 10
 }

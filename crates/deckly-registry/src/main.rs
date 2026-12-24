@@ -2,7 +2,7 @@
 //! the catalog and puts it with its signed documents on a host.
 
 use deckly_registry::publish::{Publication, read_signed};
-use deckly_registry::{load, submission, write};
+use deckly_registry::{Authorization, load, submission, write};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
@@ -10,7 +10,11 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: deckly-registry validate <registry>
        deckly-registry generate <registry> <new-folder> [--previous <catalog.json>]
        deckly-registry publish <generated-folder> <signed-folder> <site-folder>
-       deckly-registry check <registry> <submitted-registry> <report-folder> --submitter <GitHub account number>";
+       deckly-registry check <registry> <submitted-registry> <report-folder> --submitter <GitHub account number>
+       deckly-registry check <registry> <submitted-registry> <report-folder> --pull-request <owner/registry> <number>
+       deckly-registry approve <registry> <submitted-registry> <new-folder> --pull-request <owner/registry> <number> \
+         --head <commit> --candidate <SHA-256> --run <number> --authorization <kind>
+kinds: \"independent review\" or \"owner authorization, no independent review\"";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -33,16 +37,47 @@ fn main() -> ExitCode {
         [command, registry, submitted, out, option, submitter]
             if command == "check" && option == "--submitter" =>
         {
-            let Some(submitter) = submitter.to_str().and_then(|s| s.parse().ok()) else {
-                eprintln!("{USAGE}");
-                return ExitCode::from(2);
+            let Some(submitter) = number(submitter) else {
+                return usage();
             };
-            check(registry, submitted, out, submitter)
+            let report = submission::check(
+                Path::new(registry),
+                Path::new(submitted),
+                submitter,
+                &submission::Live,
+            );
+            finish(report, out)
         }
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
+        [
+            command,
+            registry,
+            submitted,
+            out,
+            option,
+            repository,
+            pull_request,
+        ] if command == "check" && option == "--pull-request" => {
+            let (Some(repository), Some(pull_request)) =
+                (repository.to_str(), number(pull_request))
+            else {
+                return usage();
+            };
+            let report = submission::check_pull(
+                Path::new(registry),
+                Path::new(submitted),
+                repository,
+                pull_request,
+                &submission::Live,
+            );
+            finish(report, out)
         }
+        [command, registry, submitted, out, options @ ..] if command == "approve" => {
+            let Some(request) = request(options) else {
+                return usage();
+            };
+            approve(registry, submitted, out, &request)
+        }
+        _ => return usage(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -54,6 +89,61 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+fn number(text: &OsString) -> Option<u64> {
+    text.to_str()?.parse().ok()
+}
+
+/// The options of `approve`, all of them and in this order.
+fn request(options: &[OsString]) -> Option<submission::Request> {
+    let options: Vec<_> = options.iter().map(|o| o.to_str()).collect::<Option<_>>()?;
+    let &[
+        "--pull-request",
+        repository,
+        pull_request,
+        "--head",
+        head,
+        "--candidate",
+        candidate,
+        "--run",
+        run,
+        "--authorization",
+        authorization,
+    ] = options.as_slice()
+    else {
+        return None;
+    };
+    Some(submission::Request {
+        repository: repository.into(),
+        pull_request: pull_request.parse().ok()?,
+        head: head.into(),
+        candidate: candidate.into(),
+        run: run.parse().ok()?,
+        authorization: Authorization::parse(authorization)?,
+    })
+}
+
+fn approve(
+    registry: &OsString,
+    submitted: &OsString,
+    out: &OsString,
+    request: &submission::Request,
+) -> Result<(), Vec<String>> {
+    let approved = submission::approve(
+        Path::new(registry),
+        Path::new(submitted),
+        request,
+        &submission::Live,
+    )?;
+    submission::write_approved(&approved, Path::new(out)).map_err(|e| vec![e])?;
+    print!("{}", approved.message);
+    Ok(())
 }
 
 fn generate(
@@ -79,19 +169,8 @@ fn publish(generated: &OsString, signed: &OsString, site: &OsString) -> Result<(
 }
 
 /// Writes the report, and fails when it has blockers.
-fn check(
-    registry: &OsString,
-    submitted: &OsString,
-    out: &OsString,
-    submitter: u64,
-) -> Result<(), Vec<String>> {
-    let report = submission::check(
-        Path::new(registry),
-        Path::new(submitted),
-        submitter,
-        &submission::Live,
-    )
-    .map_err(|e| vec![e])?;
+fn finish(report: Result<submission::Report, String>, out: &OsString) -> Result<(), Vec<String>> {
+    let report = report.map_err(|e| vec![e])?;
     submission::write(&report, Path::new(out)).map_err(|e| vec![e])?;
     let blockers = &report.blockers;
     if blockers.count > 0 {

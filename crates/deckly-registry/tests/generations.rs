@@ -181,6 +181,7 @@ fn a_thousand_listings_fit_one_index() {
             .into();
             release["packages"] = json!([package]);
             fs::write(registry.release(&id, version), release.to_string()).unwrap();
+            approve_by_hand(&registry.release(&id, version));
         }
     }
     registry.generate("out").success();

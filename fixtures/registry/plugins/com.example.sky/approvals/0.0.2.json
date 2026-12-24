@@ -1,0 +1,29 @@
+{
+  "approved_at": "2026-01-02T03:04:05Z",
+  "approver": 11,
+  "authorization": "independent review",
+  "builders": [
+    "deckly-fixtures/workflows/.github/workflows/build-plugin.yml@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  ],
+  "candidate": "534053394af4193733e627853a707be8fc20235543fe1fce7dc8140be8af403f",
+  "files": [
+    {
+      "path": "plugins/com.example.sky/releases/0.0.2.json",
+      "sha256": "373219dfcdd25e0364d33f299966267f5fe10d1c60576e7928dc1ab1e94f00f5"
+    }
+  ],
+  "head": "1111111111111111111111111111111111111111",
+  "id": "com.example.sky",
+  "previous": null,
+  "publisher": "example-sky-labs",
+  "publisher_account": 200,
+  "pull_request": 1,
+  "pushers": [
+    200
+  ],
+  "registry": "2222222222222222222222222222222222222222",
+  "run": 1,
+  "submitter": 200,
+  "superseded": [],
+  "version": "0.0.2"
+}

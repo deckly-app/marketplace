@@ -1,0 +1,29 @@
+{
+  "approved_at": "2026-01-02T03:04:05Z",
+  "approver": 11,
+  "authorization": "independent review",
+  "builders": [
+    "deckly-fixtures/workflows/.github/workflows/build-plugin.yml@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  ],
+  "candidate": "45634efffec33770f5bd35e6dd8891485471592a084d82a58e3b54ea5b7d1bcb",
+  "files": [
+    {
+      "path": "plugins/com.example.dice/releases/0.0.9.json",
+      "sha256": "f89918fe1acef6195d528c0c2cb3b382a44532154884d6f85289db848c48fb65"
+    }
+  ],
+  "head": "1111111111111111111111111111111111111111",
+  "id": "com.example.dice",
+  "previous": null,
+  "publisher": "example-tabletop",
+  "publisher_account": 300,
+  "pull_request": 1,
+  "pushers": [
+    300
+  ],
+  "registry": "2222222222222222222222222222222222222222",
+  "run": 1,
+  "submitter": 300,
+  "superseded": [],
+  "version": "0.0.9"
+}

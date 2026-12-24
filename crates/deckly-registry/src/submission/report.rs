@@ -5,6 +5,7 @@
 //! only through [`code`].
 
 use super::dependencies::Dependencies;
+use crate::approval::Superseded;
 use serde::Serialize;
 use std::fmt::Write as _;
 
@@ -90,6 +91,8 @@ pub struct Report {
     /// SHA-256 over all files the submission changes: the same number means
     /// the same candidate.
     pub candidate: String,
+    /// None when the check knew no pull request.
+    pub proposal: Option<Proposal>,
     pub blockers: Findings,
     pub warnings: Findings,
     pub checks: Vec<(Check, Status)>,
@@ -100,6 +103,18 @@ pub struct Report {
     blocked: Vec<Check>,
     #[serde(skip)]
     warned: Vec<Check>,
+}
+
+/// Where the candidate comes from.
+#[derive(Debug, Serialize)]
+pub struct Proposal {
+    pub pull_request: u64,
+    /// The checked commit. An approval names it.
+    pub head: String,
+    /// The GitHub account that pushed it.
+    pub pushed_by: u64,
+    /// What the pull request proposed before, oldest first.
+    pub superseded: Vec<Superseded>,
 }
 
 /// What the candidate is, for the reviewer.
@@ -188,6 +203,7 @@ impl Report {
             id: None,
             version: None,
             candidate,
+            proposal: None,
             blockers: Findings::default(),
             warnings: Findings::default(),
             checks: Vec::new(),
@@ -275,6 +291,17 @@ impl Report {
             count(self.warnings.count, "warning"),
             limits.code(&self.candidate),
         );
+        if let Some(proposal) = &self.proposal {
+            let _ = writeln!(
+                out,
+                "\nHead {} of pull request {}, pushed by GitHub account {}\n\n\
+                 An approval names both numbers. Any change to the submission needs a new check \
+                 and a new approval.",
+                limits.code(&proposal.head),
+                proposal.pull_request,
+                proposal.pushed_by
+            );
+        }
         for (title, findings) in [("Blockers", &self.blockers), ("Warnings", &self.warnings)] {
             let lines = findings.first.iter().map(|finding| {
                 let check = name(finding.check);
@@ -291,6 +318,18 @@ impl Report {
                 Status::NotFinished => "**not finished**",
             };
             let _ = writeln!(out, "| {} | {status} |", name(*check));
+        }
+        if let Some(proposal) = &self.proposal {
+            let lines = proposal.superseded.iter().map(|s| {
+                format!(
+                    "- {}, pushed by GitHub account {} in {}",
+                    limits.code(&s.version.to_string()),
+                    s.pushed_by,
+                    limits.code(&s.head)
+                )
+            });
+            let count = proposal.superseded.len();
+            limits.section(&mut out, "Superseded candidates", lines, count);
         }
         if let Some(facts) = &self.facts {
             facts.render(&mut out, limits);
