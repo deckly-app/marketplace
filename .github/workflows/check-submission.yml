@@ -1,0 +1,118 @@
+# Checks one submission and keeps one comment with the report on its pull
+# request. A maintainer starts it by hand with the pull request's number.
+#
+# It has no pull request trigger, so it always runs as it is on the default
+# branch. `check` reads the submission as data and may write nothing on
+# GitHub. `comment` may write, and sees only the finished report.
+name: Check a submission
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: The number of the pull request
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: check-submission-${{ inputs.pull-request }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PULL_REQUEST: ${{ inputs.pull-request }}
+
+jobs:
+  check:
+    name: Check
+    if: github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - id: submission
+        name: Find the submission
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$PULL_REQUEST" =~ ^[1-9][0-9]{0,8}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST" --jq '
+            select(.state == "open" and .merge_commit_sha != null)
+            | "merge=\(.merge_commit_sha)\nsubmitter=\(.user.id)"' > found
+          grep -Ex 'merge=[0-9a-f]{40}' found >> "$GITHUB_OUTPUT"
+          grep -Ex 'submitter=[0-9]+' found >> "$GITHUB_OUTPUT"
+      - name: Get the trusted registry and its tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: registry
+          persist-credentials: false
+      - name: Build the tool
+        run: |
+          cargo build --locked
+          cargo install cargo-audit --version 0.23.0 --locked
+        working-directory: registry
+      - name: Get the submission as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # What merging it would give, so it differs from the registry only
+          # by what it submits. Submodules and LFS files are not loaded.
+          ref: ${{ steps.submission.outputs.merge }}
+          path: submission
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBMITTER: ${{ steps.submission.outputs.submitter }}
+        run: |
+          # GitHub prepares the merge in the background; an old one would
+          # show changes that nobody submitted.
+          if [ "$(git -C submission rev-parse HEAD^1)" != "$GITHUB_SHA" ]; then
+            echo "The pull request is not up to date with the default branch." >&2
+            exit 1
+          fi
+          registry/target/debug/deckly-registry check registry submission report \
+            --submitter "$SUBMITTER"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Blockers fail the step before, and are what the report is for.
+        if: ${{ !cancelled() }}
+        with:
+          name: submission-report
+          path: report
+          if-no-files-found: error
+
+  comment:
+    name: Comment
+    needs: check
+    if: ${{ !cancelled() && needs.check.result != 'skipped' }}
+    permissions:
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: submission-report
+          path: report
+      - name: Replace the report, or add the first one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          comments="repos/$GITHUB_REPOSITORY/issues/$PULL_REQUEST/comments"
+          # Anybody can write the marker, so only this bot's comment counts.
+          old=$(gh api --paginate "$comments" --jq '.[]
+            | select(.user.login == "github-actions[bot]")
+            | select(.body | startswith("<!-- deckly-submission-report -->"))
+            | .id' | head -n 1)
+          if [ -n "$old" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$old" \
+              --field body=@report/report.md --silent
+          else
+            gh api --method POST "$comments" --field body=@report/report.md --silent
+          fi

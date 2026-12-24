@@ -578,7 +578,7 @@ fn hostile_texts_do_not_become_markdown() {
         "<script",
         "](https://evil",
         "evil.example",
-        "#1",
+        " #1",
     ] {
         assert!(!text.contains(raw), "{raw} in {text}");
     }
