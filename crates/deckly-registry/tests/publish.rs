@@ -683,3 +683,25 @@ fn a_timestamp_replaced_meanwhile_is_kept() {
         newer["trust/timestamp.json"]
     );
 }
+
+/// Only "not found" means that the host has no such file.
+#[cfg(unix)]
+#[test]
+fn a_host_that_cannot_be_read_is_not_taken_as_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    let (setup, first, second, _server, _reader) = started();
+    setup.publish(&second, &setup.sign(2, &second));
+    let trust = setup.site.join("trust");
+    fs::set_permissions(&trust, fs::Permissions::from_mode(0o000)).unwrap();
+    let blocked = fs::metadata(trust.join("timestamp.json")).is_err();
+    let result = setup.prepare(&first, &setup.sign(1, &first));
+    fs::set_permissions(&trust, fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        return; // Running with rights that ignore permissions.
+    }
+    let problems = result.unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.contains("ermission denied")),
+        "{problems:?}"
+    );
+}

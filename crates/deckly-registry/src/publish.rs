@@ -73,10 +73,12 @@ impl Publication {
         let mut uploads = Vec::new();
         if documents.roots < MAX_ROOTS {
             let next = format!("{TRUST}{}.root.json", documents.roots + 1);
-            if published.exists(&next) {
-                problems.push(format!(
+            match published.exists(&next) {
+                Ok(false) => {}
+                Ok(true) => problems.push(format!(
                     "the host has {next}, which this publication does not have"
-                ));
+                )),
+                Err(e) => problems.push(format!("{next} on the host: {e}")),
             }
         }
         let files = assets.into_iter().chain(
@@ -679,7 +681,10 @@ impl Published {
             site: site.to_path_buf(),
             timestamp: None,
         };
-        if fs::symlink_metadata(site).is_err() {
+        if metadata(site)
+            .map_err(|e| format!("{}: {e}", site.display()))?
+            .is_none()
+        {
             return Ok(published);
         }
         read::folder(site).map_err(|e| format!("{}: {e}", site.display()))?;
@@ -729,15 +734,16 @@ impl Published {
         )
     }
 
-    fn exists(&self, path: &str) -> bool {
-        local(&self.site, path).is_some_and(|p| fs::symlink_metadata(p).is_ok())
+    fn exists(&self, path: &str) -> Result<bool, String> {
+        let local = local(&self.site, path).ok_or("not a plain relative path")?;
+        Ok(metadata(&local)?.is_some())
     }
 }
 
 /// A file on the host, if there is one: at most `max` bytes and one more,
 /// which is enough to tell a larger file apart.
 pub(crate) fn host_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
-    let Ok(kind) = fs::symlink_metadata(path) else {
+    let Some(kind) = metadata(path)? else {
         return Ok(None);
     };
     if !kind.is_file() {
@@ -748,6 +754,16 @@ pub(crate) fn host_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String
         .and_then(|f| f.take(max.saturating_add(1)).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     Ok(Some(bytes))
+}
+
+/// What there is at `path`, without following a link. Only "not found"
+/// means that there is nothing: any other error could hide a file.
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// `path` below `site`, if it is made of plain names.
