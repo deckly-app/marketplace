@@ -63,7 +63,7 @@ fn publish(generated: &OsString, signed: &OsString, site: &OsString) -> Result<(
     let site = Path::new(site);
     let publication = Publication::prepare(Path::new(generated), &signed, site)?;
     let count = publication.uploads().len();
-    publication.finish(site).map_err(|e| vec![e])?;
+    publication.finish().map_err(|e| vec![e])?;
     println!("published: {count} new files");
     Ok(())
 }

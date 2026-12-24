@@ -41,6 +41,7 @@ pub struct Upload {
 /// readable after each step. Files that the host already has are left out.
 #[derive(Debug)]
 pub struct Publication {
+    site: PathBuf,
     uploads: Vec<Upload>,
 }
 
@@ -114,7 +115,10 @@ impl Publication {
             return Err(problems);
         }
         uploads.sort_by_cached_key(|upload| order(&upload.path));
-        Ok(Self { uploads })
+        Ok(Self {
+            site: site.to_path_buf(),
+            uploads,
+        })
     }
 
     pub fn uploads(&self) -> &[Upload] {
@@ -123,15 +127,22 @@ impl Publication {
 
     /// Uploads everything, in order. After an error, running the same
     /// publication again goes on where it stopped.
-    pub fn finish(self, site: &Path) -> Result<(), String> {
-        self.uploads.iter().try_for_each(|u| upload(site, u))
+    pub fn finish(self) -> Result<(), String> {
+        let steps = self.uploads.len();
+        self.stop_after(steps)
+    }
+
+    /// Uploads the first `steps` files and stops, as a run that is cut off.
+    pub fn stop_after(self, steps: usize) -> Result<(), String> {
+        let uploads = self.uploads.get(..steps).ok_or("not that many uploads")?;
+        uploads.iter().try_for_each(|u| upload(&self.site, u))
     }
 }
 
 /// Puts one file on the host: written next to its place and renamed, so a
 /// reader sees the whole file or the one before. Only the timestamp is ever
 /// replaced; other files may only be written again with the same bytes.
-pub fn upload(site: &Path, upload: &Upload) -> Result<(), String> {
+fn upload(site: &Path, upload: &Upload) -> Result<(), String> {
     let path = &upload.path;
     let fail = |e: std::io::Error| format!("{path}: {e}");
     let target = local(site, path).ok_or_else(|| format!("{path}: not a plain relative path"))?;

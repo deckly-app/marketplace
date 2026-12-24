@@ -8,7 +8,7 @@ mod http;
 
 use common::*;
 use deckly_catalog::Offer;
-use deckly_registry::publish::{Publication, upload};
+use deckly_registry::publish::Publication;
 use deckly_trust::testing::{Authority, Edition, Files};
 use deckly_trust::{Store, TrustRoot};
 use http::Server;
@@ -58,10 +58,7 @@ impl Setup {
 
     #[track_caller]
     fn publish(&self, generated: &Path, signed: &Files) {
-        self.prepare(generated, signed)
-            .unwrap()
-            .finish(&self.site)
-            .unwrap();
+        self.prepare(generated, signed).unwrap().finish().unwrap();
     }
 
     #[track_caller]
@@ -259,8 +256,7 @@ fn an_interrupted_publish_leaves_the_previous_generation_readable() {
     setup.change();
     let second = setup.generate("second");
     let signed = setup.sign(2, &second);
-    let publication = setup.prepare(&second, &signed).unwrap();
-    let steps = publication.uploads().len();
+    let steps = setup.prepare(&second, &signed).unwrap().uploads().len();
     assert!(steps >= 5, "{steps} uploads");
 
     // Stopped after each step: a client that had the last generation, and
@@ -268,9 +264,8 @@ fn an_interrupted_publish_leaves_the_previous_generation_readable() {
     for done in 0..steps {
         fs::remove_dir_all(&setup.site).unwrap();
         copy_tree(&published, &setup.site);
-        for step in &publication.uploads()[..done] {
-            upload(&setup.site, step).unwrap();
-        }
+        let publication = setup.prepare(&second, &signed).unwrap();
+        publication.stop_after(done).unwrap();
         let seen = first_reader.copy();
         assert_eq!(
             seen.read(&server).unwrap(),
@@ -281,11 +276,7 @@ fn an_interrupted_publish_leaves_the_previous_generation_readable() {
         assert_eq!(new.read(&server).unwrap(), previous, "after {done} uploads");
 
         // Running the same publication again completes it.
-        setup
-            .prepare(&second, &signed)
-            .unwrap()
-            .finish(&setup.site)
-            .unwrap();
+        setup.publish(&second, &signed);
         assert_eq!(seen.read(&server).unwrap().generation, 2);
         let read = Reader::new(&setup.authority).read(&server).unwrap();
         assert_eq!(read.generation, 2);
@@ -314,7 +305,7 @@ fn a_repeated_publication_uploads_nothing() {
     let before = tree(&setup.site);
     let again = setup.prepare(&generated, &signed).unwrap();
     assert!(again.uploads().is_empty(), "{:?}", again.uploads());
-    again.finish(&setup.site).unwrap();
+    again.finish().unwrap();
     assert_eq!(tree(&setup.site), before);
 }
 
@@ -455,7 +446,7 @@ fn a_renewal_keeps_the_generation_and_raises_the_version() {
         .map(|u| u.path.as_str())
         .collect();
     assert_eq!(paths, ["trust/2.snapshot.json", "trust/timestamp.json"]);
-    publication.finish(&setup.site).unwrap();
+    publication.finish().unwrap();
     let server = Server::start(&setup.site);
     assert_eq!(
         Reader::new(&setup.authority)
