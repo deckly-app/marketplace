@@ -10,8 +10,8 @@ use std::path::Path;
 
 const LOCK: &str = "refresh.lock";
 const FORMAT: u32 = 1;
-/// The largest catalog, revocations and documents. JSON text at most doubles in a string:
-/// only its quotes, backslashes and line breaks are escaped.
+/// The largest catalog, revocations and documents. JSON text at most doubles
+/// in a string: only its quotes, backslashes and line breaks are escaped.
 const MAX_BYTES: u64 = 2
     * (MAX_CATALOG_BYTES
         + MAX_REVOCATIONS_BYTES

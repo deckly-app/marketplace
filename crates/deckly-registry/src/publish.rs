@@ -65,7 +65,8 @@ impl Publication {
     /// Checks the output of `deckly-registry generate` in `generated` and the
     /// documents that sign it against each other and against what the host
     /// in `site` has published. `signed` has the files by their paths:
-    /// `<sha256>.catalog.json`, `<sha256>.revocations.json` and `trust/…`. Nothing is written.
+    /// `<sha256>.catalog.json`, `<sha256>.revocations.json` and `trust/…`.
+    /// Nothing is written.
     pub fn prepare(generated: &Path, signed: &Files, site: &Path) -> Result<Self, Vec<String>> {
         let lock = lock(site).map_err(|e| vec![e])?;
         let (contents, assets) = generated_files(generated)?;
@@ -347,8 +348,9 @@ fn file_name(path: &Path) -> Option<String> {
 /// The generated catalog and revocations, in the order of [`SIGNED`].
 pub(crate) type Contents = [Vec<u8>; 2];
 
-/// The generated catalog and revocations, and every details document and image that it
-/// needs, each checked against the catalog. The folder has nothing else.
+/// The generated catalog and revocations, and every details document and image
+/// that the catalog needs, each checked against it. The folder has nothing
+/// else.
 fn generated_files(dir: &Path) -> Result<(Contents, Files), Vec<String>> {
     let fail = |path: &str, e: String| vec![format!("{path} in {}: {e}", dir.display())];
     read::folder(dir).map_err(|e| fail(".", e))?;
@@ -514,8 +516,8 @@ struct Target {
 
 impl Documents {
     /// Follows the timestamp to the snapshot, the snapshot to its documents
-    /// and its roles' documents to the catalog and the revocations. Signatures are not
-    /// checked here: clients do that, and refuse what does not verify.
+    /// and its roles' documents to the catalog and the revocations. Signatures
+    /// are not checked here: clients do that, and refuse what does not verify.
     fn check(signed: &Files, contents: &Contents) -> Result<Self, Vec<String>> {
         let mut problems = Vec::new();
         let mut roots = Vec::new();
@@ -902,10 +904,11 @@ fn kind(path: &str) -> Option<Kind> {
     if path == TIMESTAMP {
         return Some(Kind::Timestamp);
     }
-    for (_, file) in SIGNED {
-        if let Some(hash) = path.strip_suffix(file).and_then(|p| p.strip_suffix('.')) {
-            return crate::approval::is_sha256(hash).then_some(Kind::Content(file));
-        }
+    if !path.starts_with(TRUST) {
+        return SIGNED.iter().find_map(|(_, file)| {
+            let hash = path.strip_suffix(file)?.strip_suffix('.')?;
+            crate::approval::is_sha256(hash).then_some(Kind::Content(file))
+        });
     }
     let (version, role) = path
         .strip_prefix(TRUST)?

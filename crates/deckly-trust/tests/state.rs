@@ -76,7 +76,7 @@ impl Read for Endless<'_> {
 #[test]
 fn an_answer_is_read_up_to_its_limit_only() {
     let (authority, client) = started();
-    let host = authority.publish(&edition(2, &empty())).unwrap();
+    let host = authority.publish(&all_new(2)).unwrap();
     for victim in host
         .keys()
         .map(String::as_str)
@@ -97,6 +97,8 @@ fn an_answer_is_read_up_to_its_limit_only() {
         assert!(error.contains("larger than"), "{victim}: {error}");
         let max = if victim.starts_with("trust/") {
             64 * 1024
+        } else if victim.ends_with(".revocations.json") {
+            8 * 1024 * 1024
         } else {
             16 * 1024 * 1024
         };
@@ -110,7 +112,7 @@ fn an_answer_is_read_up_to_its_limit_only() {
 #[test]
 fn a_failed_request_is_not_a_missing_file() {
     let (authority, client) = started();
-    let host = authority.publish(&edition(2, &empty())).unwrap();
+    let host = authority.publish(&all_new(2)).unwrap();
     for victim in host
         .keys()
         .map(String::as_str)
@@ -238,7 +240,7 @@ fn a_damaged_catalog_is_not_shown_and_gets_replaced() {
     // Without any one of its files.
     let state: Value = serde_json::from_slice(&good).unwrap();
     let files = state["content"]["files"].as_object().unwrap();
-    assert_eq!(files.len(), 5);
+    assert_eq!(files.len(), 7);
     for path in files.keys() {
         let mut state = state.clone();
         let files = state["content"]["files"].as_object_mut().unwrap();
@@ -318,7 +320,8 @@ fn only_one_refresh_runs_at_a_time() {
     assert_eq!(client.cached().generation(), 3);
 }
 
-/// The catalog's name is its hash, so one that is saved is not loaded again.
+/// The names of the catalog and the revocations are their hashes, so saved
+/// ones are not loaded again.
 #[test]
 fn an_unchanged_catalog_is_loaded_once() {
     let authority = Authority::new().unwrap();
@@ -345,6 +348,7 @@ fn an_unchanged_catalog_is_loaded_once() {
             "trust/2.snapshot.json",
             "trust/1.targets.json",
             "trust/1.catalog-publisher.json",
+            "trust/1.revocations.json",
         ]
     );
     assert_eq!(client.cached().bytes(), fixture());
