@@ -11,14 +11,20 @@ default-run = "deckly-registry"
 
 [dependencies]
 deckly-catalog.workspace = true
+# Checks a publication as clients will, before it is published.
+futures.workspace = true
+jiff.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tough.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 # Disposable keys, to sign what the tests publish.
 deckly-trust = { path = "../deckly-trust", features = ["test-trust"] }
-tempfile.workspace = true
 
 [lints]
 workspace = true

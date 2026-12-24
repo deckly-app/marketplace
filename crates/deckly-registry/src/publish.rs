@@ -6,7 +6,7 @@
 //! timestamp is replaced, readers see the generation before, and the files
 //! that it needs are never changed or removed. See `docs/publishing.md`.
 
-use crate::read;
+use crate::{clients, read};
 use deckly_catalog::limits::MAX_CATALOG_BYTES;
 use deckly_catalog::{CATALOG_FILE, Catalog, Details, sha256};
 use serde::Deserialize;
@@ -18,14 +18,16 @@ use std::path::{Path, PathBuf};
 
 /// The largest signed document that a client accepts.
 pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024;
+/// How long clients accept that a publication stays current.
+const MAX_FRESH_DAYS: i64 = 30;
 /// The most roots a client follows: the pinned one and 256 after it.
 const MAX_ROOTS: u64 = 257;
 /// Files in the generated `details` or `media` folder.
 const MAX_ASSETS: usize = 1_000_000;
 
-const TRUST: &str = "trust/";
+pub(crate) const TRUST: &str = "trust/";
 const TIMESTAMP: &str = "trust/timestamp.json";
-const PUBLISHER: &str = "catalog-publisher";
+pub(crate) const PUBLISHER: &str = "catalog-publisher";
 
 /// Files by their path relative to the catalog's base address.
 pub type Files = BTreeMap<String, Vec<u8>>;
@@ -60,23 +62,10 @@ impl Publication {
         let documents = Documents::check(signed, &catalog)?;
         let published = Published::read(site).map_err(|e| vec![e])?;
 
-        let mut problems = Vec::new();
+        let current = published.timestamp.as_ref();
+        let same = current.is_some_and(|old| signed.get(TIMESTAMP) == Some(&old.bytes));
+        let mut problems = documents.follow(current, same);
         let mut uploads = Vec::new();
-        if let Some(old) = &published.timestamp {
-            if documents.generation < old.generation {
-                problems.push(format!(
-                    "generation {} is lower than the published generation {}",
-                    documents.generation, old.generation
-                ));
-            }
-            let same = signed.get(TIMESTAMP) == Some(&old.bytes);
-            if !same && documents.version <= old.version {
-                problems.push(format!(
-                    "the host has timestamp version {}; a new publication needs a higher version",
-                    old.version
-                ));
-            }
-        }
         if documents.roots < MAX_ROOTS {
             let next = format!("{TRUST}{}.root.json", documents.roots + 1);
             if published.exists(&next) {
@@ -119,6 +108,11 @@ impl Publication {
         if !problems.is_empty() {
             return Err(problems);
         }
+        let planned: Files = uploads
+            .iter()
+            .map(|u| (u.path.clone(), u.bytes.clone()))
+            .collect();
+        clients::check(site, &planned, current.is_some(), &catalog).map_err(|e| vec![e])?;
         uploads.sort_by_cached_key(|upload| order(&upload.path));
         Ok(Self {
             site: site.to_path_buf(),
@@ -313,10 +307,15 @@ impl Assets<'_> {
 
 /// What the signed documents say, once they were found to belong together.
 struct Documents {
-    /// The version of the timestamp and snapshot.
+    /// The version of the timestamp.
     version: u64,
+    snapshot: u64,
     generation: u64,
     roots: u64,
+    /// The versions of the documents that the snapshot lists, by role.
+    roles: BTreeMap<String, u64>,
+    /// When each document expires: the newest root and everything listed.
+    expires: Vec<(String, String)>,
 }
 
 #[derive(Deserialize)]
@@ -328,6 +327,7 @@ struct Signed<T> {
 #[derive(Deserialize)]
 struct Listing {
     version: u64,
+    expires: String,
     meta: BTreeMap<String, Meta>,
 }
 
@@ -346,6 +346,7 @@ struct Hashes {
 /// A targets document: the files it lists.
 #[derive(Deserialize)]
 struct Targets {
+    expires: String,
     #[serde(default)]
     targets: BTreeMap<String, Target>,
 }
@@ -398,17 +399,21 @@ impl Documents {
         if !problems.is_empty() {
             return Err(problems);
         }
-        check_roots(signed, count)?;
+        let root_expires = check_roots(signed, count)?;
 
         let mut listed = vec![TIMESTAMP.to_string()];
-        let found = (|| -> Result<(u64, u64), String> {
+        let mut roles = BTreeMap::new();
+        let mut expires = vec![(format!("{TRUST}{count}.root.json"), root_expires)];
+        let found = (|| -> Result<(u64, u64, u64), String> {
             let timestamp: Listing = document(signed, TIMESTAMP)?;
+            expires.push((TIMESTAMP.into(), timestamp.expires.clone()));
             let meta = timestamp
                 .meta
                 .get("snapshot.json")
                 .ok_or("trust/timestamp.json does not list the snapshot")?;
             let path = format!("{TRUST}{}.snapshot.json", meta.version);
             let snapshot: Listing = listed_document(signed, &path, meta, TIMESTAMP)?;
+            expires.push((path.clone(), snapshot.expires.clone()));
             listed.push(path.clone());
             let mut generation = None;
             for (name, meta) in &snapshot.meta {
@@ -418,6 +423,8 @@ impl Documents {
                     .ok_or_else(|| format!("{path} lists {name:.64}"))?;
                 let document = format!("{TRUST}{}.{role}.json", meta.version);
                 let targets: Targets = listed_document(signed, &document, meta, &path)?;
+                roles.insert(role.to_string(), meta.version);
+                expires.push((document.clone(), targets.expires.clone()));
                 if role == PUBLISHER {
                     generation = Some(meta.version);
                     let entry = targets
@@ -435,9 +442,9 @@ impl Documents {
             }
             let generation =
                 generation.ok_or_else(|| format!("{path} does not list {PUBLISHER}.json"))?;
-            Ok((timestamp.version, generation))
+            Ok((timestamp.version, snapshot.version, generation))
         })();
-        let (version, generation) = found.map_err(|e| vec![e])?;
+        let (version, snapshot, generation) = found.map_err(|e| vec![e])?;
         for path in signed.keys() {
             let unlisted = matches!(kind(path), Some(Kind::Document(_, role)) if role != "root");
             if unlisted && !listed.contains(path) {
@@ -449,9 +456,68 @@ impl Documents {
         }
         Ok(Self {
             version,
+            snapshot,
             generation,
             roots: count,
+            roles,
+            expires,
         })
+    }
+
+    /// What clients refuse after the publication on the host, and at any
+    /// time, without looking at keys.
+    fn follow(&self, host: Option<&Current>, same_timestamp: bool) -> Vec<String> {
+        let mut problems = Vec::new();
+        let now = jiff::Timestamp::now();
+        let mut earliest: Option<jiff::Timestamp> = None;
+        for (path, text) in &self.expires {
+            match text.parse::<jiff::Timestamp>() {
+                Ok(time) if time <= now => problems.push(format!("{path} has expired")),
+                Ok(time) => earliest = Some(earliest.map_or(time, |e| e.min(time))),
+                Err(e) => problems.push(format!("{path} has no valid expiry: {e}")),
+            }
+        }
+        let limit = now.checked_add(jiff::SignedDuration::from_hours(MAX_FRESH_DAYS * 24));
+        if let (Some(earliest), Ok(limit)) = (earliest, limit)
+            && earliest > limit
+        {
+            problems.push(format!(
+                "the publication stays current until {earliest}; clients accept at most {MAX_FRESH_DAYS} days"
+            ));
+        }
+        let Some(old) = host else {
+            return problems;
+        };
+        if self.generation < old.generation {
+            problems.push(format!(
+                "generation {} is lower than the published generation {}",
+                self.generation, old.generation
+            ));
+        }
+        if !same_timestamp && self.version <= old.version {
+            problems.push(format!(
+                "the host has timestamp version {}; a new publication needs a higher version",
+                old.version
+            ));
+        }
+        if self.snapshot < old.snapshot {
+            problems.push(format!(
+                "snapshot version {} is lower than the published snapshot version {}",
+                self.snapshot, old.snapshot
+            ));
+        }
+        for (role, version) in &old.roles {
+            match self.roles.get(role) {
+                None => problems.push(format!(
+                    "the snapshot drops {role:.64}, which the host's snapshot lists; clients refuse that"
+                )),
+                Some(new) if new < version => problems.push(format!(
+                    "{role:.64} version {new} is lower than the published version {version}"
+                )),
+                Some(_) => {}
+            }
+        }
+        problems
     }
 }
 
@@ -465,13 +531,15 @@ struct RootFields {
     version: u64,
     #[serde(rename = "x-deckly-environment")]
     environment: Option<String>,
+    expires: String,
 }
 
 /// Each root is a root, has the version of its name and is for the same
-/// clients as the first one.
-fn check_roots(signed: &Files, count: u64) -> Result<(), Vec<String>> {
+/// clients as the first one. Returns when the last one expires.
+fn check_roots(signed: &Files, count: u64) -> Result<String, Vec<String>> {
     let mut problems = Vec::new();
     let mut first = None;
+    let mut expires = String::new();
     for n in 1..=count {
         let path = format!("{TRUST}{n}.root.json");
         let root: RootFields = match document(signed, &path) {
@@ -487,6 +555,7 @@ fn check_roots(signed: &Files, count: u64) -> Result<(), Vec<String>> {
         if root.version != n {
             problems.push(format!("{path} is version {}", root.version));
         }
+        expires = root.expires;
         let environment = root.environment.unwrap_or_default();
         match &first {
             None => first = Some(environment),
@@ -497,7 +566,7 @@ fn check_roots(signed: &Files, count: u64) -> Result<(), Vec<String>> {
         }
     }
     if problems.is_empty() {
-        Ok(())
+        Ok(expires)
     } else {
         Err(problems)
     }
@@ -554,7 +623,9 @@ struct Published {
 struct Current {
     bytes: Vec<u8>,
     version: u64,
+    snapshot: u64,
     generation: u64,
+    roles: BTreeMap<String, u64>,
 }
 
 impl Published {
@@ -586,15 +657,22 @@ impl Published {
             .map_err(fail)?
             .ok_or_else(missing)?;
         let snapshot: Listing = parse(&snapshot, &snapshot_bytes).map_err(fail)?;
-        let generation = snapshot
+        let roles: BTreeMap<_, _> = snapshot
             .meta
-            .get(&format!("{PUBLISHER}.json"))
-            .map(|meta| meta.version)
+            .iter()
+            .filter_map(|(name, meta)| {
+                Some((name.strip_suffix(".json")?.to_string(), meta.version))
+            })
+            .collect();
+        let generation = *roles
+            .get(PUBLISHER)
             .ok_or_else(|| fail(format!("no {PUBLISHER}")))?;
         published.timestamp = Some(Current {
             bytes,
             version: timestamp.version,
+            snapshot: snapshot.version,
             generation,
+            roles,
         });
         Ok(published)
     }
@@ -613,7 +691,7 @@ impl Published {
 
 /// A file on the host, if there is one: at most `max` bytes and one more,
 /// which is enough to tell a larger file apart.
-fn host_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn host_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
     let Ok(kind) = fs::symlink_metadata(path) else {
         return Ok(None);
     };
@@ -628,7 +706,7 @@ fn host_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
 }
 
 /// `path` below `site`, if it is made of plain names.
-fn local(site: &Path, path: &str) -> Option<PathBuf> {
+pub(crate) fn local(site: &Path, path: &str) -> Option<PathBuf> {
     let mut local = site.to_path_buf();
     for part in path.split('/') {
         let plain = !part.is_empty()

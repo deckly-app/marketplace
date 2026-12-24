@@ -548,3 +548,61 @@ fn an_oversized_root_is_refused() {
     root.extend(vec![b' '; 70_000]);
     setup.refused(&generated, &signed, "larger than 65536 bytes");
 }
+
+/// What no client would accept must not replace what they read now.
+#[test]
+fn a_publication_that_clients_would_refuse_is_not_published() {
+    let (mut setup, _, second, server, reader) = started();
+
+    // Signed by a key that the root does not know.
+    let mut thief = setup.authority.clone();
+    thief.timestamp = Some(deckly_trust::testing::TestKey::new().unwrap());
+    let forged = thief.publish(&edition(2, &second)).unwrap();
+    setup.refused(&second, &forged, "timestamp");
+
+    // Expired, as when an old run is repeated late.
+    let mut late = edition(2, &second);
+    late.issued -= std::time::Duration::from_secs(2 * 60 * 60);
+    late.expires = late.issued + std::time::Duration::from_secs(60 * 60);
+    setup.refused(&second, &setup.sign_edition(&late), "expired");
+
+    still_first(&setup, &server, &reader);
+
+    // Nothing was used up: the correct files get the same numbers.
+    setup.authority.timestamp = None;
+    setup.publish(&second, &setup.sign(2, &second));
+    assert_eq!(reader.read(&server).unwrap().generation, 2);
+}
+
+/// A timestamp that leads back to an older snapshot.
+#[test]
+fn a_snapshot_version_never_goes_down() {
+    let (setup, _, second, server, reader) = started();
+    setup.publish(&second, &setup.sign(2, &second));
+
+    let mut older = setup.authority.clone();
+    older.snapshot_version = Some(1);
+    let rolled_back = older.publish(&edition(3, &second)).unwrap();
+    setup.refused(&second, &rolled_back, "snapshot version 1 is lower");
+    assert_eq!(reader.read(&server).unwrap().generation, 2);
+}
+
+/// TUF clients refuse a snapshot that drops a role they saw.
+#[test]
+fn a_role_is_never_dropped() {
+    let mut setup = Setup::new();
+    setup.authority.other_roles = vec![("revocations".into(), Vec::new())];
+    let first = setup.generate("first");
+    setup.publish(&first, &setup.sign(1, &first));
+    let server = Server::start(&setup.site);
+    let reader = Reader::new(&setup.authority);
+    reader.read(&server).unwrap();
+
+    setup.change();
+    let second = setup.generate("second");
+    setup.authority.other_roles.clear();
+    setup.authority.issue_root().unwrap();
+    let signed = setup.sign(2, &second);
+    setup.refused(&second, &signed, "revocations");
+    still_first(&setup, &server, &reader);
+}

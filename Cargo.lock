@@ -155,10 +155,15 @@ version = "0.0.1"
 dependencies = [
  "deckly-catalog",
  "deckly-trust",
+ "futures",
+ "jiff",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tough",
+ "url",
 ]
 
 [[package]]
