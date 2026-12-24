@@ -4,7 +4,7 @@
 
 use crate::read;
 use deckly_catalog::limits::{self, MAX_REASON_CHARS};
-use deckly_catalog::{Deprecated, Release, Revocation, stable_version, valid_id};
+use deckly_catalog::{Deprecated, Release, Revocation, stable_version, valid_id, valid_time};
 use semver::Version;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,9 +80,11 @@ impl Record {
             (self.account != 0, "the account is 0"),
             // The one form that clients accept, and a day that exists.
             (
-                self.at
-                    .parse::<jiff::Timestamp>()
-                    .is_ok_and(|time| time.to_string() == self.at),
+                valid_time(&self.at)
+                    && self
+                        .at
+                        .parse::<jiff::Timestamp>()
+                        .is_ok_and(|time| time.to_string() == self.at),
                 "`at` is not a time like 2026-01-31T12:00:00Z",
             ),
             (
@@ -191,7 +193,8 @@ impl States {
         Ok(())
     }
 
-    /// Why this approved or withdrawn release does not fit its revocation.
+    /// Why this release does not fit its revocation, if it has one.
+    /// `approved`: it has an approval, maybe withdrawn since.
     pub fn problem(&self, release: &Release, approved: bool) -> Option<&'static str> {
         let revoked = self.revoked.get(&release.version)?;
         let mut packages: Vec<_> = release.packages.iter().map(|p| &p.sha256).collect();

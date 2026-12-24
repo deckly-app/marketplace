@@ -843,6 +843,50 @@ fn client_cases() -> Vec<(&'static str, bool, bool, Change)> {
     ]
 }
 
+/// `publish` refuses to take a revocation back, as clients do.
+#[test]
+fn a_published_revocation_stays() {
+    let revoked = |package: &str| {
+        serde_json::json!({
+            "id": "com.example.gone", "version": "0.0.1", "packages": [package.repeat(64)],
+            "reason": "Made up.", "since": "2026-02-01T10:00:00Z"
+        })
+    };
+    let (setup, _, second, server, reader) = started();
+    let publish = |generation: u64, list: &[serde_json::Value]| {
+        let text = serde_json::json!({"format": 1, "revocations": list}).to_string();
+        fs::write(second.join("revocations.json"), text).unwrap();
+        setup.sign(generation, &second)
+    };
+    let signed = publish(2, &[revoked("8")]);
+    setup.publish(&second, &signed);
+    assert_eq!(reader.read(&server).unwrap().generation, 2);
+
+    for list in [&[][..], &[revoked("9")]] {
+        let signed = publish(3, list);
+        let missing = "the revocation of com.example.gone 0.0.1 is missing";
+        setup.refused(&second, &signed, missing);
+        let clients = clients_read(&setup, &signed, Some(&reader)).unwrap_err();
+        assert!(clients.contains(missing), "{clients}");
+    }
+
+    // A signed file that is not the generated one, and a catalog that still
+    // offers what is revoked.
+    let other = publish(3, &[revoked("8")]);
+    let signed = publish(3, &[revoked("8"), revoked("9")]);
+    setup.refused(&second, &other, "is not the generated revocations.json");
+    setup.publish(&second, &signed);
+    let catalog = fs::read(second.join("catalog.json")).unwrap();
+    let catalog = deckly_catalog::Catalog::parse(&catalog).unwrap();
+    let mut listed = revoked("8");
+    listed["packages"][0] = catalog.listings[2].releases[0].packages[0]
+        .sha256
+        .clone()
+        .into();
+    let signed = publish(4, &[listed]);
+    setup.refused(&second, &signed, "com.example.sky 0.0.2 is revoked");
+}
+
 /// What a client that read the host, and a new one, say about the host with
 /// `signed` added: the generation that both read, or the first refusal.
 fn clients_read(setup: &Setup, signed: &Files, reader: Option<&Reader>) -> Result<u64, String> {
