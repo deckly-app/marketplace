@@ -205,7 +205,26 @@ fn upload(site: &Path, upload: &Upload, seen: Option<&[u8]>) -> Result<(), Strin
     if written.is_err() {
         let _ = fs::remove_file(&partial);
     }
-    written.map_err(fail)
+    written.map_err(fail)?;
+    // Each rename lasts through a power failure before the next file, so
+    // the timestamp never survives without what it leads to.
+    sync(dir, &target)
+        .and_then(|()| if dir == site { Ok(()) } else { sync(site, dir) })
+        .map_err(|e| format!("{path}: in place, but not flushed: {e}"))
+}
+
+/// Flushes the entry `name` of the folder `dir`.
+fn sync(dir: &Path, name: &Path) -> std::io::Result<()> {
+    if cfg!(windows) {
+        // Windows has no documented way to flush a rename or a folder.
+        // This is the most that it offers without unsafe code.
+        if name.is_file() {
+            File::options().write(true).open(name)?.sync_all()?;
+        }
+        Ok(())
+    } else {
+        File::open(dir)?.sync_all()
+    }
 }
 
 /// Keeps other publications to `site` out while the returned file is open.
