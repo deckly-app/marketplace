@@ -1,5 +1,8 @@
 # Reports, and what maintainers do about them
 
+In an emergency, follow the [runbook](runbook.md). This page has the rules
+behind it.
+
 ## Where a report goes
 
 | It is about | It goes to | Public |
@@ -75,7 +78,8 @@ repository is public.
    refreshes the next time.
 6. Invite the publisher to the private report, unless they are the problem.
    A plugin with a revoked release can submit a repaired one, but a suspended
-   plugin cannot: lift the suspension when the repair is ready. The repaired
+   plugin cannot: lift the suspension when the repair is ready, or already with
+   the revocation if the other releases were checked and are safe. The repaired
    source is public, so others can guess the problem from then on. Approve and
    publish it soon.
 7. Publish the report when users have a repaired version, or when waiting

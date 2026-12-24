@@ -7,7 +7,7 @@ mod submitted;
 
 use common::*;
 use deckly_registry::Authorization::{IndependentReview, Owner};
-use deckly_registry::submission::{Approved, Check, Failure, Status, write_approved};
+use deckly_registry::submission::{Approved, Check, Failure, Status};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,14 +16,6 @@ use submitted::*;
 const FIRST: &str = "1111111111111111111111111111111111111111";
 const SECOND: &str = "2222222222222222222222222222222222222222";
 const OTHER: &str = "9999999999999999999999999999999999999999";
-
-/// Writes an approval to the registry, as the workflow does.
-fn merge(registry: &Registry, approved: &Approved) {
-    let out = registry.out("approved");
-    write_approved(approved, &out).unwrap();
-    copy(&out.join("files"), &registry.root());
-    fs::remove_dir_all(out).unwrap();
-}
 
 fn json_of(approved: &Approved, path: &str) -> Value {
     serde_json::from_slice(&approved.files[path]).unwrap()

@@ -108,6 +108,18 @@ impl Registry {
         )
     }
 
+    pub fn publish(&self, generated: &str, signed: &str, site: &str) -> Run {
+        run(
+            env!("CARGO_BIN_EXE_deckly-registry"),
+            [
+                OsStr::new("publish"),
+                self.out(generated).as_os_str(),
+                self.out(signed).as_os_str(),
+                self.out(site).as_os_str(),
+            ],
+        )
+    }
+
     /// Runs the fixture client; `line` is split at spaces.
     pub fn client(&self, out: &str, line: &str) -> Run {
         let dir = self.out(out);
@@ -211,9 +223,42 @@ pub fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 pub fn copy(from: &Path, to: &Path) {
-    for (name, bytes) in tree(from) {
-        let path = to.join(name);
+    write_tree(to, &tree(from));
+}
+
+pub fn write_tree(dir: &Path, files: &BTreeMap<String, Vec<u8>>) {
+    for (name, bytes) in files {
+        let path = dir.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
     }
+}
+
+/// The file of state record `n` of Sample Sky.
+pub fn state_file(registry: &Registry, n: usize) -> PathBuf {
+    registry.plugin(SKY).join(format!("states/{n}.json"))
+}
+
+/// Record `n` about Sample Sky, with `more` fields or other values.
+pub fn decide(registry: &Registry, n: usize, state: &str, change: &str, more: Value) {
+    let mut record = json!({
+        "id": SKY, "state": state, "change": change, "account": 11,
+        "at": format!("2026-02-0{n}T10:00:00Z"), "reason": format!("Made-up reason {n}.")
+    });
+    let fields = record.as_object_mut().unwrap();
+    fields.extend(more.as_object().unwrap().clone());
+    fs::create_dir_all(registry.plugin(SKY).join("states")).unwrap();
+    fs::write(state_file(registry, n), record.to_string()).unwrap();
+}
+
+pub fn package(registry: &Registry, version: &str) -> Value {
+    let record = fs::read(registry.release(SKY, version)).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    record["packages"][0]["sha256"].clone()
+}
+
+pub fn revoke(registry: &Registry, n: usize, version: &str) {
+    let packages = [package(registry, version)];
+    let more = json!({"version": version, "packages": packages});
+    decide(registry, n, "revoked", "set", more);
 }

@@ -154,6 +154,9 @@ news also withholds these.
   or one that is missing next to `accepted.json`, is an error instead. The only
   way out of that error is to delete the folder, so it has to be the user's
   decision.
+- **Losing `accepted.json`, or damage to it.** It has the only list of
+  revocations. Until the next refresh nothing is known to be revoked, and that
+  refresh cannot notice when the same signer dropped one.
 - **Programs that can change the user's files.** They can put an older copy
   of both files back, or change the version numbers.
 - **A host that withholds news.** It can repeat the last publication until
