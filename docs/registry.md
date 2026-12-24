@@ -41,7 +41,12 @@ packages, targets, sessions, tags and categories in a record does not matter,
 and neither do candidates that are not approved. The order of actions and
 screenshots is the author's and is kept.
 
-Both exit with 0, with 1 for problems and with 2 for wrong arguments.
+`deckly-registry publish <generated-folder> <signed-folder> <site-folder>`
+puts a generated catalog and its signed documents on a host folder, in an
+order that keeps the previous generation readable until the new one is
+complete. See [publishing.md](publishing.md).
+
+All exit with 0, with 1 for problems and with 2 for wrong arguments.
 
 ## Identity
 
