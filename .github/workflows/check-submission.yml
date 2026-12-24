@@ -44,12 +44,13 @@ jobs:
           [[ "$PULL_REQUEST" =~ ^[1-9][0-9]{0,8}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST" --jq '
             select(.state == "open" and .merge_commit_sha != null)
-            | "merge=\(.merge_commit_sha)\nsubmitter=\(.user.id)"' > found
+            | "merge=\(.merge_commit_sha)"' > found
           grep -Ex 'merge=[0-9a-f]{40}' found >> "$GITHUB_OUTPUT"
-          grep -Ex 'submitter=[0-9]+' found >> "$GITHUB_OUTPUT"
       - name: Get the trusted registry and its tool
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # By its hash, so that the tool can see which commit it has.
+          ref: ${{ github.sha }}
           path: registry
           persist-credentials: false
       - name: Build the tool
@@ -64,21 +65,14 @@ jobs:
           # by what it submits. Submodules and LFS files are not loaded.
           ref: ${{ steps.submission.outputs.merge }}
           path: submission
-          fetch-depth: 2
           persist-credentials: false
       - name: Check
         env:
           GH_TOKEN: ${{ github.token }}
-          SUBMITTER: ${{ steps.submission.outputs.submitter }}
+        # It refuses checkouts that are not the newest.
         run: |
-          # GitHub prepares the merge in the background; an old one would
-          # show changes that nobody submitted.
-          if [ "$(git -C submission rev-parse HEAD^1)" != "$GITHUB_SHA" ]; then
-            echo "The pull request is not up to date with the default branch." >&2
-            exit 1
-          fi
           registry/target/debug/deckly-registry check registry submission report \
-            --submitter "$SUBMITTER"
+            --pull-request "$GITHUB_REPOSITORY" "$PULL_REQUEST"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # Blockers fail the step before, and are what the report is for.
         if: ${{ !cancelled() }}

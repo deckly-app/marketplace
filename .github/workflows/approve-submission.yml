@@ -1,0 +1,144 @@
+# Approves exactly one candidate of one pull request and writes it to the
+# registry. The maintainer who starts it is the approver. The report names
+# the head and the candidate to enter.
+#
+# It has no other trigger, so it always runs as it is on the default branch.
+# `authorize` reads the submission as data, checks everything again and may
+# write nothing. `write` gets the finished files and never the submission.
+name: Approve a submission
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: The number of the pull request
+        type: string
+        required: true
+      head:
+        description: The head from the report
+        type: string
+        required: true
+      candidate:
+        description: The candidate from the report
+        type: string
+        required: true
+      authorization:
+        description: The second one is only for the owner's own submissions
+        type: choice
+        default: independent review
+        options:
+          - independent review
+          - owner authorization, no independent review
+        required: true
+
+permissions: {}
+
+# One at a time: each approval changes the registry that the next one needs.
+concurrency:
+  group: approve-submission
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PULL_REQUEST: ${{ inputs.pull-request }}
+  HEAD: ${{ inputs.head }}
+
+jobs:
+  authorize:
+    name: Authorize
+    if: github.ref_name == github.event.repository.default_branch
+    environment: ${{ inputs.authorization == 'independent review' && 'release-approval' || 'owner-authorization' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - id: submission
+        name: Find the submission
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$PULL_REQUEST" =~ ^[1-9][0-9]{0,8}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST" --jq '
+            select(.state == "open" and .merge_commit_sha != null)
+            | "merge=\(.merge_commit_sha)"' > found
+          grep -Ex 'merge=[0-9a-f]{40}' found >> "$GITHUB_OUTPUT"
+      - name: Get the trusted registry and its tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # By its hash, so that the tool can see which commit it has.
+          ref: ${{ github.sha }}
+          path: registry
+          persist-credentials: false
+      - name: Build the tool
+        run: |
+          cargo build --locked
+          cargo install cargo-audit --version 0.23.0 --locked
+        working-directory: registry
+      - name: Get the submission as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.submission.outputs.merge }}
+          path: submission
+          persist-credentials: false
+      - name: Check again and approve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
+          AUTHORIZATION: ${{ inputs.authorization }}
+        run: |
+          registry/target/debug/deckly-registry approve registry submission approved \
+            --pull-request "$GITHUB_REPOSITORY" "$PULL_REQUEST" \
+            --head "$HEAD" --candidate "$CANDIDATE" \
+            --run "$GITHUB_RUN_ID" --authorization "$AUTHORIZATION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: approved
+          path: approved
+          if-no-files-found: error
+
+  write:
+    name: Write
+    needs: authorize
+    # Has the only key that may write to the default branch. It must not ask
+    # for a reviewer: waiting here would let the checks get old.
+    environment: registry-write
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Get the registry as it was checked
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: registry
+          ssh-key: ${{ secrets.REGISTRY_DEPLOY_KEY }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: approved
+          path: approved
+      - name: Write the approved files
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # The submission's commits become history, so that GitHub shows it
+          # as merged. Their files are not looked at.
+          git fetch --no-tags --depth=1 origin "refs/pull/$PULL_REQUEST/head"
+          if [ "$(git rev-parse FETCH_HEAD)" != "$HEAD" ]; then
+            echo "The pull request changed after the checks." >&2
+            exit 1
+          fi
+          cp -R ../approved/files/. .
+          git add --all -- plugins
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          commit=$(git commit-tree "$(git write-tree)" -p "$GITHUB_SHA" -p "$HEAD" \
+            -F ../approved/message)
+          # Never forced: it fails when the registry changed meanwhile.
+          git push origin "$commit:refs/heads/$BRANCH"
+        working-directory: registry

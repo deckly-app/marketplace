@@ -5,6 +5,10 @@
 
 Candidate <code>3276c2926f980126c95abbc5852f44da41f2af8642681861fdb99757b9e1e253</code>
 
+Head <code>3333333333333333333333333333333333333333</code> of pull request 12, pushed by GitHub account 201
+
+An approval names both numbers. Any change to the submission needs a new check and a new approval.
+
 ### Warnings
 
 - Declared access: <code>new access&#58; Network&#58; alerts&#46;example&#46;com</code>

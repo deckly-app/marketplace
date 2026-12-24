@@ -290,7 +290,7 @@ fn a_plugin_has_one_active_submission() {
     s.approve(&request).unwrap();
 
     // No answer is no permission.
-    s.open_pulls(&[(5, 201), (7, 201)]);
+    s.open_pulls(&[(5, 201)]);
     s.refused(&request, "does not list this pull request");
     s.outside.github.insert(
         format!("repos/{REGISTRY}{OPEN_PULLS}"),
@@ -316,6 +316,7 @@ fn only_the_publisher_replaces_a_candidate() {
     // The publisher opened it, somebody else pushed the commit.
     let mut s = Submission::good().open();
     let request = s.request(IndependentReview);
+    s.proposes(FIRST, &[]);
     s.pushed(&[(FIRST, SUBMITTER), (HEAD, 999)]);
     let pushed = "account 999 pushed the latest commit";
     assert!(s.check_pull().blockers.first[0].text.contains(pushed));
