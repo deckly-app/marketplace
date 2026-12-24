@@ -296,6 +296,13 @@ fn generated_files(dir: &Path) -> Result<(Vec<u8>, Files), Vec<String>> {
                 let problem = format!("{path} belongs to another release");
                 assets.problems.push(problem);
             }
+            // What clients refuse to show, and the limits for its images.
+            let limits = details.problems();
+            if !limits.is_empty() {
+                let found = limits.into_iter().map(|p| format!("{path}: {p}"));
+                assets.problems.extend(found);
+                continue;
+            }
             for image in details.screenshots.iter().chain(&details.banner) {
                 assets.approved(image.path(), image.bytes, &image.sha256);
             }

@@ -736,3 +736,40 @@ fn a_folder_linked_after_the_checks_is_not_written_through() {
     assert!(error.contains("media/"), "{error}");
     assert!(tree(&outside).is_empty());
 }
+
+/// A changed generated folder: details that name a screenshot larger than
+/// the format allows. Clients would refuse those details.
+#[test]
+fn details_beyond_the_format_limits_are_refused() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    let path = generated.join("catalog.json");
+    let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let release = &mut catalog["listings"][2]["releases"][0];
+    let old = generated.join(format!(
+        "details/{}.json",
+        release["details"]["sha256"].as_str().unwrap()
+    ));
+    let mut details: serde_json::Value = serde_json::from_slice(&fs::read(&old).unwrap()).unwrap();
+    let shot = &mut details["screenshots"][0];
+    let png_path = generated.join(format!("media/{}.png", shot["sha256"].as_str().unwrap()));
+    let mut png = fs::read(&png_path).unwrap();
+    png.resize(3_000_001, 0);
+    let hash = deckly_catalog::sha256(&png);
+    fs::write(generated.join(format!("media/{hash}.png")), &png).unwrap();
+    shot["sha256"] = hash.into();
+    shot["bytes"] = png.len().into();
+    let bytes = serde_json::to_vec(&details).unwrap();
+    fs::remove_file(&old).unwrap();
+    let hash = deckly_catalog::sha256(&bytes);
+    fs::write(generated.join(format!("details/{hash}.json")), &bytes).unwrap();
+    release["details"]["sha256"] = hash.into();
+    release["details"]["bytes"] = bytes.len().into();
+    fs::write(&path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    let signed = setup.sign(1, &generated);
+    setup.refused(
+        &generated,
+        &signed,
+        "a screenshot is larger than 3000000 bytes",
+    );
+}
