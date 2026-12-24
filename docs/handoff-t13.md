@@ -47,7 +47,9 @@ To adopt it, pin both crates to the new commit, then:
   at startup with `store.cached()`, after every refresh, and before an install,
   restore or rollback.
 - `cached()` is an error when the saved file is damaged, and then nothing is
-  known to be revoked. Remember on the copy itself that it was blocked.
+  known to be revoked. Remember on the copy itself that it was blocked. A
+  complete refresh decides anew, in both directions: after a stolen signer was
+  replaced, what only the thief revoked has to work again.
 - The list comes with the catalog's snapshot. A refresh gets both or neither,
   so it must not depend on whether the user wants automatic updates.
 

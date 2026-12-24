@@ -47,7 +47,8 @@ Nothing is written when any of these fails:
   snapshot lists every role that the host's lists, none with a lower
   version.
 - Every revocation that the host has is still there, unless a new root
-  replaces the timestamp or snapshot key.
+  replaces the timestamp or snapshot key. Then nothing here notices a lost
+  revocation; `generate --previous` does.
 - The host has no root that the signed folder lacks.
 - The host as it would be after the upload verifies the way Deckly verifies
   it, with `tough`: signatures, keys, hashes and versions, then Deckly's own

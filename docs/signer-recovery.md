@@ -2,6 +2,8 @@
 
 What a maintainer does when the working signer is lost, stolen or has
 expired. The roles and files are in [signed-snapshots.md](signed-snapshots.md).
+Who does what in an emergency, with the commands that exist, is in the
+[runbook](runbook.md#5-the-signers-key-is-stolen).
 
 The working signer is the publishing job's key. It signs the
 `catalog-publisher`, `revocations`, snapshot and timestamp documents. The offline root key
@@ -88,7 +90,11 @@ If in doubt whether a key was stolen, treat it as stolen.
 If the thief's catalog was served, also say so to users. A new signer stops new
 installs from it. It does not stop a plugin that was already installed: revoke
 that release if the registry approved it. A package that the registry never
-had cannot be revoked. What the thief revoked works again after the change.
+had cannot be revoked. What the thief revoked works again when a client has
+refreshed completely with the new signer. What the thief dropped is blocked
+again then, but only if the new list has it: nothing compares the two lists
+after a signer change. `generate --previous` with the last good catalog finds a
+missing record.
 
 ## What clients do meanwhile
 
@@ -133,12 +139,11 @@ Not rehearsed:
 
 - Real key storage, moving files to and from an offline computer, and the
   people involved.
-- A real host and its caches, and a restored site. The tests hand the files
-  to the client directly.
-- The `deckly-registry publish` tool from T09. As it was on 2026-12-24, it
-  refuses versions below the ones on the host, also after a signer change. So
-  restore the site first (step 3), or it refuses new numbers that start
-  below the thief's.
+- A real host and its caches. These tests hand the files to the client
+  directly. The [drill](runbook.md#the-drill) restores a site folder, publishes to
+  it with `deckly-registry publish` and reads it over HTTP. The tool
+  refuses versions below the ones on the host, also after a signer change, so
+  restore the site first (step 3).
 - Several root keys that have to sign together.
 - Days pass on the client's own clock in these tests; `tough` uses the
   computer's. The client refuses by both.

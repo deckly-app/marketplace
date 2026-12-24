@@ -10,7 +10,6 @@ use deckly_registry::Authorization::IndependentReview;
 use deckly_registry::submission::Check;
 use serde_json::{Value, json};
 use std::fs;
-use std::path::PathBuf;
 use submitted::*;
 
 fn catalog(registry: &Registry, out: &str) -> Catalog {

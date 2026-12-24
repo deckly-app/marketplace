@@ -7,7 +7,7 @@ mod submitted;
 
 use common::*;
 use deckly_registry::Authorization::{IndependentReview, Owner};
-use deckly_registry::submission::{Approved, Check, Failure, Status, write_approved};
+use deckly_registry::submission::{Approved, Check, Failure, Status};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;

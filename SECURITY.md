@@ -17,7 +17,9 @@ have the package file, add its SHA-256. Do not send other people's data,
 passwords or keys.
 
 If the page does not open, do not publish the details. Open a policy
-complaint that says only that you need a private contact.
+complaint, choose "Something else", and write only that you need a private
+contact. You can tick the box at its end: the issue itself has nothing about
+the problem.
 
 ## What happens then
 

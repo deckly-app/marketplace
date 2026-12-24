@@ -15,6 +15,7 @@ tests: the plugins, publishers and packages in it do not exist.
 | `docs/catalog-v1.md` | The contract between the catalog and its readers. |
 | `docs/registry.md` | The records maintainers review, and what is checked. |
 | `docs/reporting.md` | Where bugs, complaints and security reports go, and what maintainers do about them. |
+| `docs/runbook.md` | What to do in an emergency, step by step, and the drill for it. |
 | `SECURITY.md` | How to report a security problem privately. |
 | `docs/submission-report.md` | An example of the report about a submission. |
 | `docs/signed-snapshots.md` | How a client knows that a catalog is authentic and current. |
