@@ -200,10 +200,10 @@ impl States {
         let mut packages: Vec<_> = release.packages.iter().map(|p| &p.sha256).collect();
         packages.sort();
         if !approved {
-            return Some("is revoked, but was never approved");
+            return Some("is revoked in `states`, but was never approved");
         }
         (!packages.into_iter().eq(&revoked.packages))
-            .then_some("its packages are not the ones that were revoked")
+            .then_some("its packages are not the ones that `states` revokes")
     }
 
     /// Whether a record set this state: one that was published still has to

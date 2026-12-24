@@ -193,11 +193,11 @@ fn state_records_are_strict() {
     );
     revoke(
         json!({"version": "0.0.2", "packages": [first]}),
-        "not the ones that were revoked",
+        "not the ones that `states` revokes",
     );
     revoke(
         json!({"version": "0.0.2", "packages": [first, second]}),
-        "not the ones that were revoked",
+        "not the ones that `states` revokes",
     );
     revoke(
         json!({"version": "0.0.9", "packages": [second]}),

@@ -1,0 +1,48 @@
+name: Policy complaint
+description: A listing breaks the rules, for example a copied work, a false name or an undeclared paid service.
+title: "Policy: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** If the plugin does harm or has a security
+        problem, do not write anything about it here:
+        [report it privately](https://github.com/deckly-app/marketplace/security/advisories/new).
+
+        If it only does not work, tell
+        [its publisher](https://github.com/deckly-app/marketplace/blob/HEAD/docs/reporting.md#a-plugin-does-not-work).
+  - type: input
+    id: plugin
+    attributes:
+      label: Plugin
+      description: Its ID, or the address of its repository.
+      placeholder: com.example.sky
+    validations:
+      required: true
+  - type: dropdown
+    id: rule
+    attributes:
+      label: What is it about?
+      options:
+        - Copied work or wrong license
+        - Pretends to be from somebody else
+        - Description or images are wrong or misleading
+        - Paid service that is not declared
+        - Offensive content
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: facts
+    attributes:
+      label: What is wrong?
+      description: Facts that a maintainer can check, with links. No personal data.
+    validations:
+      required: true
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Before you send it
+      options:
+        - label: This is not about a security problem or a harmful plugin. Everybody may read it.
+          required: true
