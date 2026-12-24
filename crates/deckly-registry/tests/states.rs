@@ -13,34 +13,6 @@ use std::fs;
 use std::path::PathBuf;
 use submitted::*;
 
-fn file(registry: &Registry, n: usize) -> PathBuf {
-    registry.plugin(SKY).join(format!("states/{n}.json"))
-}
-
-/// Record `n` about Sample Sky, with `more` fields or other values.
-fn decide(registry: &Registry, n: usize, state: &str, change: &str, more: Value) {
-    let mut record = json!({
-        "id": SKY, "state": state, "change": change, "account": 11,
-        "at": format!("2026-02-0{n}T10:00:00Z"), "reason": format!("Made-up reason {n}.")
-    });
-    let fields = record.as_object_mut().unwrap();
-    fields.extend(more.as_object().unwrap().clone());
-    fs::create_dir_all(registry.plugin(SKY).join("states")).unwrap();
-    fs::write(file(registry, n), record.to_string()).unwrap();
-}
-
-fn package(registry: &Registry, version: &str) -> Value {
-    let record = fs::read(registry.release(SKY, version)).unwrap();
-    let record: Value = serde_json::from_slice(&record).unwrap();
-    record["packages"][0]["sha256"].clone()
-}
-
-fn revoke(registry: &Registry, n: usize, version: &str) {
-    let packages = [package(registry, version)];
-    let more = json!({"version": version, "packages": packages});
-    decide(registry, n, "revoked", "set", more);
-}
-
 fn catalog(registry: &Registry, out: &str) -> Catalog {
     Catalog::parse(&fs::read(registry.out(out).join("catalog.json")).unwrap()).unwrap()
 }
@@ -290,7 +262,7 @@ fn a_published_state_keeps_its_record() {
             ("at", "2026-01-31T10:00:00Z"),
         ] {
             let registry = published();
-            edit_only(&file(&registry, 1), |r| r[field] = value.into());
+            edit_only(&state_file(&registry, 1), |r| r[field] = value.into());
             registry.generate_after("first", "next").refused(&problem);
         }
     }
@@ -303,7 +275,9 @@ fn a_published_state_keeps_its_record() {
         json!({"replacement": DICE}),
     );
     registry.generate("first").success();
-    edit_only(&file(&registry, 1), |r| r["replacement"] = CLOCK.into());
+    edit_only(&state_file(&registry, 1), |r| {
+        r["replacement"] = CLOCK.into()
+    });
     registry
         .generate_after("first", "next")
         .refused("is published as deprecated, but");
@@ -361,7 +335,11 @@ fn a_submission_never_touches_a_state() {
         only,
     );
     refused(
-        &|s| edit_only(&file(&s.submitted, 1), |r| r["reason"] = "Fine.".into()),
+        &|s| {
+            edit_only(&state_file(&s.submitted, 1), |r| {
+                r["reason"] = "Fine.".into()
+            })
+        },
         only,
     );
     refused(
@@ -372,7 +350,7 @@ fn a_submission_never_touches_a_state() {
         &|s| {
             let folder = s.submitted.plugin(DICE).join("states");
             fs::create_dir_all(&folder).unwrap();
-            let mut record = fs::read_to_string(file(&s.submitted, 1)).unwrap();
+            let mut record = fs::read_to_string(state_file(&s.submitted, 1)).unwrap();
             record = record.replace(SKY, DICE);
             fs::write(folder.join("1.json"), record).unwrap();
         },

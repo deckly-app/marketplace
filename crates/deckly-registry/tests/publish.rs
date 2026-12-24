@@ -165,14 +165,6 @@ impl Reader {
     }
 }
 
-fn write_tree(dir: &Path, files: &Files) {
-    for (name, bytes) in files {
-        let path = dir.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-    }
-}
-
 #[test]
 fn a_published_snapshot_is_read_completely_over_http() {
     let setup = Setup::new();

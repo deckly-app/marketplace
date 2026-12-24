@@ -2,7 +2,7 @@
 //! GitHub and cargo-audit would say about it. Nothing here needs a network.
 #![allow(dead_code)]
 
-use super::common::{Registry, SKY, approval, edit};
+use super::common::{Registry, SKY, approval, copy, edit};
 use deckly_registry::Authorization;
 use deckly_registry::submission::{
     self, Approved, Check, Failure, Outside, Report, Request, Status, WORKFLOW,
@@ -489,6 +489,14 @@ fn has(findings: &[submission::Finding], check: Check, text: &str) {
             .any(|f| f.check == check && f.text.contains(text)),
         "no {check:?} with {text:?} in {findings:#?}"
     );
+}
+
+/// Writes an approval to the registry, as the workflow does.
+pub fn merge(registry: &Registry, approved: &Approved) {
+    let out = registry.out("approved");
+    submission::write_approved(approved, &out).unwrap();
+    copy(&out.join("files"), &registry.root());
+    fs::remove_dir_all(out).unwrap();
 }
 
 /// One entry of an archive, honest or not.
