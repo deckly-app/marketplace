@@ -48,7 +48,8 @@ temporary storage.
 ## T10: signer recovery
 
 - `a_replaced_signer_is_followed_and_the_old_one_refused` is the client's side
-  with disposable keys. The owner's steps and tools are open.
+  with disposable keys. [signer-recovery.md](signer-recovery.md) has the owner's
+  steps and the rehearsal; the tools for them are open.
 - The pinned root must stay the first one: saved state is verified from it.
   Replacing the pinned root itself, after losing the root key, needs a
   migration that does not exist. The same goes for the 257th root after it:

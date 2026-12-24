@@ -176,6 +176,13 @@ impl Authority {
         self.issued.first().map_or(&[], |issued| &issued.bytes)
     }
 
+    /// Dates everything but the snapshot and timestamp from now on. Issue a
+    /// root next, or published versions change their content.
+    pub fn set_offline_expiry(&mut self, expires: SystemTime) -> Result<()> {
+        self.expires = Time::try_from(expires)?;
+        Ok(())
+    }
+
     /// Signs a root that trusts the current keys. The key of the root before
     /// signs it too, so that clients can follow.
     pub fn issue_root(&mut self) -> Result<()> {
