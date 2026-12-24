@@ -16,6 +16,8 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# Disposable keys, to sign what the tests publish.
+deckly-trust = { path = "../deckly-trust", features = ["test-trust"] }
 tempfile.workspace = true
 
 [lints]

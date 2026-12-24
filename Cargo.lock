@@ -154,6 +154,7 @@ name = "deckly-registry"
 version = "0.0.1"
 dependencies = [
  "deckly-catalog",
+ "deckly-trust",
  "semver",
  "serde",
  "serde_json",

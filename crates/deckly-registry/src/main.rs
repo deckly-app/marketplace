@@ -1,12 +1,15 @@
-//! `deckly-registry`: checks the registry and generates the catalog.
+//! `deckly-registry`: checks the registry, generates the catalog and puts it
+//! with its signed documents on a host.
 
+use deckly_registry::publish::{Publication, read_signed};
 use deckly_registry::{load, write};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: deckly-registry validate <registry>
-       deckly-registry generate <registry> <new-folder> [--previous <catalog.json>]";
+       deckly-registry generate <registry> <new-folder> [--previous <catalog.json>]
+       deckly-registry publish <generated-folder> <signed-folder> <site-folder>";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -22,6 +25,9 @@ fn main() -> ExitCode {
             if command == "generate" && option == "--previous" =>
         {
             generate(registry, out, Some(previous))
+        }
+        [command, generated, signed, site] if command == "publish" => {
+            publish(generated, signed, site)
         }
         _ => {
             eprintln!("{USAGE}");
@@ -50,4 +56,14 @@ fn generate(
         snapshot.check_follows(Path::new(previous))?;
     }
     write(&snapshot, Path::new(out)).map_err(|e| vec![e])
+}
+
+fn publish(generated: &OsString, signed: &OsString, site: &OsString) -> Result<(), Vec<String>> {
+    let signed = read_signed(Path::new(signed)).map_err(|e| vec![e])?;
+    let site = Path::new(site);
+    let publication = Publication::prepare(Path::new(generated), &signed, site)?;
+    let count = publication.uploads().len();
+    publication.finish(site).map_err(|e| vec![e])?;
+    println!("published: {count} new files");
+    Ok(())
 }

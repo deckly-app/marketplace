@@ -6,6 +6,7 @@
 
 mod identity;
 mod image;
+pub mod publish;
 mod read;
 mod record;
 mod write;

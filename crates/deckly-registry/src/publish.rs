@@ -1,0 +1,638 @@
+//! Putting a generated catalog and its signed documents on a host.
+//!
+//! The host is a folder that is served as the catalog's base address. Files
+//! are added in the order of `docs/signed-snapshots.md`, the timestamp last,
+//! and each one is renamed into place when it is complete. Until the
+//! timestamp is replaced, readers see the generation before, and the files
+//! that it needs are never changed or removed. See `docs/publishing.md`.
+
+use crate::read;
+use deckly_catalog::limits::MAX_CATALOG_BYTES;
+use deckly_catalog::{CATALOG_FILE, Catalog, Details, sha256};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+/// The largest signed document that a client accepts.
+pub const MAX_DOCUMENT_BYTES: u64 = 64 * 1024;
+/// The most roots a client follows: the pinned one and 256 after it.
+const MAX_ROOTS: u64 = 257;
+/// Files in the generated `details` or `media` folder.
+const MAX_ASSETS: usize = 1_000_000;
+
+const TRUST: &str = "trust/";
+const TIMESTAMP: &str = "trust/timestamp.json";
+const PUBLISHER: &str = "catalog-publisher";
+
+/// Files by their path relative to the catalog's base address.
+pub type Files = BTreeMap<String, Vec<u8>>;
+
+/// One file to put on the host, by its path relative to the base address.
+#[derive(Debug)]
+pub struct Upload {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+/// What one publication adds to a host, in the order that keeps the host
+/// readable after each step. Files that the host already has are left out.
+#[derive(Debug)]
+pub struct Publication {
+    uploads: Vec<Upload>,
+}
+
+impl Publication {
+    /// Checks the output of `deckly-registry generate` in `generated` and the
+    /// documents that sign it against each other and against what the host
+    /// in `site` has published. `signed` has the files by their paths:
+    /// `<sha256>.catalog.json` and `trust/…`. Nothing is written.
+    pub fn prepare(generated: &Path, signed: &Files, site: &Path) -> Result<Self, Vec<String>> {
+        let (catalog, assets) = generated_files(generated)?;
+        let documents = Documents::check(signed, &catalog)?;
+        let published = Published::read(site).map_err(|e| vec![e])?;
+
+        let mut problems = Vec::new();
+        let mut uploads = Vec::new();
+        if let Some(old) = &published.timestamp {
+            if documents.generation < old.generation {
+                problems.push(format!(
+                    "generation {} is lower than the published generation {}",
+                    documents.generation, old.generation
+                ));
+            }
+            let same = signed.get(TIMESTAMP) == Some(&old.bytes);
+            if !same && documents.version <= old.version {
+                problems.push(format!(
+                    "the host has timestamp version {}; a new publication needs a higher version",
+                    old.version
+                ));
+            }
+        }
+        if documents.roots < MAX_ROOTS {
+            let next = format!("{TRUST}{}.root.json", documents.roots + 1);
+            if published.exists(&next) {
+                problems.push(format!(
+                    "the host has {next}, which this publication does not have"
+                ));
+            }
+        }
+        let files = assets.into_iter().chain(
+            signed
+                .iter()
+                .map(|(path, bytes)| (path.clone(), bytes.clone())),
+        );
+        for (path, bytes) in files {
+            if path == TIMESTAMP {
+                if published
+                    .timestamp
+                    .as_ref()
+                    .is_none_or(|t| t.bytes != bytes)
+                {
+                    uploads.push(Upload { path, bytes });
+                }
+                continue;
+            }
+            match published.file(&path, bytes.len() as u64) {
+                Ok(None) => uploads.push(Upload { path, bytes }),
+                Ok(Some(old)) if old == bytes => {}
+                Ok(Some(_)) => problems.push(match generation_of(&path) {
+                    Some(n) => format!(
+                        "generation {n} was already published with other content; \
+                         use a new generation"
+                    ),
+                    None => format!(
+                        "{path}: the host has other content; a published file never changes"
+                    ),
+                }),
+                Err(e) => problems.push(format!("{path} on the host: {e}")),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        uploads.sort_by_cached_key(|upload| order(&upload.path));
+        Ok(Self { uploads })
+    }
+
+    pub fn uploads(&self) -> &[Upload] {
+        &self.uploads
+    }
+
+    /// Uploads everything, in order. After an error, running the same
+    /// publication again goes on where it stopped.
+    pub fn finish(self, site: &Path) -> Result<(), String> {
+        self.uploads.iter().try_for_each(|u| upload(site, u))
+    }
+}
+
+/// Puts one file on the host: written next to its place and renamed, so a
+/// reader sees the whole file or the one before. Only the timestamp is ever
+/// replaced; other files may only be written again with the same bytes.
+pub fn upload(site: &Path, upload: &Upload) -> Result<(), String> {
+    let path = &upload.path;
+    let fail = |e: std::io::Error| format!("{path}: {e}");
+    let target = local(site, path).ok_or_else(|| format!("{path}: not a plain relative path"))?;
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(format!("{path}: not a plain relative path"));
+    };
+    fs::create_dir_all(dir).map_err(fail)?;
+    let old = (path != TIMESTAMP)
+        .then(|| host_file(&target, upload.bytes.len() as u64))
+        .transpose()
+        .map_err(|e| format!("{path} on the host: {e}"))?
+        .flatten();
+    if let Some(old) = old {
+        if old != upload.bytes {
+            return Err(format!(
+                "{path}: the host has other content; a published file never changes"
+            ));
+        }
+        return Ok(());
+    }
+    let mut partial = std::ffi::OsString::from(".");
+    partial.push(name);
+    partial.push(format!(".{}.partial", std::process::id()));
+    let partial = dir.join(partial);
+    let written = File::create(&partial)
+        .and_then(|mut file| {
+            file.write_all(&upload.bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&partial, &target));
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    written.map_err(fail)
+}
+
+/// The signed files of a publication from a folder, by their relative paths.
+pub fn read_signed(dir: &Path) -> Result<Files, String> {
+    let fail = |path: &Path, e: String| format!("{}: {e}", path.display());
+    let mut files = BTreeMap::new();
+    for path in read::entries(dir, 4).map_err(|e| fail(dir, e))? {
+        let name = file_name(&path).ok_or_else(|| fail(&path, "not a plain name".into()))?;
+        if name == "trust" {
+            let max = MAX_ROOTS as usize + 32;
+            for path in read::entries(&path, max).map_err(|e| fail(&path, e))? {
+                let name =
+                    file_name(&path).ok_or_else(|| fail(&path, "not a plain name".into()))?;
+                let bytes = read::file(&path, MAX_DOCUMENT_BYTES).map_err(|e| fail(&path, e))?;
+                files.insert(format!("{TRUST}{name}"), bytes);
+            }
+        } else {
+            let bytes = read::file(&path, MAX_CATALOG_BYTES).map_err(|e| fail(&path, e))?;
+            files.insert(name, bytes);
+        }
+    }
+    Ok(files)
+}
+
+fn file_name(path: &Path) -> Option<String> {
+    path.file_name()?.to_str().map(str::to_string)
+}
+
+/// The generated catalog, and every details document and image that it
+/// needs, each checked against the catalog. The folder has nothing else.
+fn generated_files(dir: &Path) -> Result<(Vec<u8>, Files), Vec<String>> {
+    let fail = |path: &str, e: String| vec![format!("{path} in {}: {e}", dir.display())];
+    read::folder(dir).map_err(|e| fail(".", e))?;
+    let bytes = read::file(&dir.join(CATALOG_FILE), MAX_CATALOG_BYTES)
+        .map_err(|e| fail(CATALOG_FILE, e))?;
+    let catalog = Catalog::parse(&bytes).map_err(|e| fail(CATALOG_FILE, e))?;
+
+    let mut assets = Assets {
+        dir,
+        files: BTreeMap::new(),
+        problems: Vec::new(),
+    };
+    for listing in &catalog.listings {
+        for release in &listing.releases {
+            let icon = &release.icon;
+            assets.approved(icon.path(), icon.bytes, &icon.sha256);
+            let asset = &release.details;
+            let path = asset.details_path();
+            let Some(bytes) = assets.approved(path.clone(), asset.bytes, &asset.sha256) else {
+                continue;
+            };
+            let details = match serde_json::from_slice::<Details>(&bytes) {
+                Ok(details) => details,
+                Err(e) => {
+                    let problem = format!("{path} is not valid: {:.200}", e.to_string());
+                    assets.problems.push(problem);
+                    continue;
+                }
+            };
+            if details.id != listing.id || details.version != release.version {
+                let problem = format!("{path} belongs to another release");
+                assets.problems.push(problem);
+            }
+            for image in details.screenshots.iter().chain(&details.banner) {
+                assets.approved(image.path(), image.bytes, &image.sha256);
+            }
+        }
+    }
+    let Assets {
+        files: assets,
+        mut problems,
+        ..
+    } = assets;
+
+    for path in read::entries(dir, 4).map_err(|e| fail(".", e))? {
+        let name = file_name(&path).unwrap_or_default();
+        match name.as_str() {
+            CATALOG_FILE => {}
+            "details" | "media" => {
+                for file in read::entries(&path, MAX_ASSETS).map_err(|e| fail(&name, e))? {
+                    let relative = format!("{name}/{}", file_name(&file).unwrap_or_default());
+                    if !assets.contains_key(&relative) {
+                        problems.push(format!("{relative}: is not part of the catalog"));
+                    }
+                }
+            }
+            _ => problems.push(format!("{name}: is not part of the catalog")),
+        }
+    }
+    if problems.is_empty() {
+        Ok((bytes, assets))
+    } else {
+        Err(problems)
+    }
+}
+
+/// The files of a generated catalog that were checked so far.
+struct Assets<'a> {
+    dir: &'a Path,
+    files: Files,
+    problems: Vec<String>,
+}
+
+impl Assets<'_> {
+    /// The file at `path` if it is the approved one; else a problem.
+    fn approved(&mut self, path: String, size: u64, hash: &str) -> Option<Vec<u8>> {
+        if let Some(bytes) = self.files.get(&path) {
+            return Some(bytes.clone());
+        }
+        let result = read::file(&self.dir.join(&path), size).and_then(|bytes| {
+            if bytes.len() as u64 == size && sha256(&bytes) == hash {
+                Ok(bytes)
+            } else {
+                Err("is not the approved file".into())
+            }
+        });
+        match result {
+            Ok(bytes) => {
+                self.files.insert(path, bytes.clone());
+                Some(bytes)
+            }
+            Err(e) => {
+                self.problems.push(format!("{path}: {e}"));
+                None
+            }
+        }
+    }
+}
+
+/// What the signed documents say, once they were found to belong together.
+struct Documents {
+    /// The version of the timestamp and snapshot.
+    version: u64,
+    generation: u64,
+    roots: u64,
+}
+
+#[derive(Deserialize)]
+struct Signed<T> {
+    signed: T,
+}
+
+/// A timestamp or snapshot: the documents it lists.
+#[derive(Deserialize)]
+struct Listing {
+    version: u64,
+    meta: BTreeMap<String, Meta>,
+}
+
+#[derive(Deserialize)]
+struct Meta {
+    version: u64,
+    length: Option<u64>,
+    hashes: Option<Hashes>,
+}
+
+#[derive(Deserialize)]
+struct Hashes {
+    sha256: String,
+}
+
+/// A targets document: the files it lists.
+#[derive(Deserialize)]
+struct Targets {
+    #[serde(default)]
+    targets: BTreeMap<String, Target>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    length: u64,
+    hashes: Hashes,
+}
+
+impl Documents {
+    /// Follows the timestamp to the snapshot, the snapshot to its documents
+    /// and the publisher's document to the catalog. Signatures are not
+    /// checked here: clients do that, and refuse what does not verify.
+    fn check(signed: &Files, catalog: &[u8]) -> Result<Self, Vec<String>> {
+        let mut problems = Vec::new();
+        let mut roots = Vec::new();
+        let catalog_path = format!("{}.{CATALOG_FILE}", sha256(catalog));
+        let mut catalogs = 0;
+        for (path, bytes) in signed {
+            match kind(path) {
+                Some(Kind::Catalog) => {
+                    catalogs += 1;
+                    if *path != catalog_path {
+                        problems.push(format!(
+                            "{path}: the signed catalog is not the generated catalog.json"
+                        ));
+                    } else if bytes != catalog {
+                        problems.push(format!("{path} does not have the content of its name"));
+                    }
+                }
+                Some(Kind::Document(n, role)) if role == "root" => roots.push(n),
+                Some(_) if bytes.len() as u64 > MAX_DOCUMENT_BYTES => {
+                    problems.push(format!("{path}: larger than {MAX_DOCUMENT_BYTES} bytes"));
+                }
+                Some(_) => {}
+                None => problems.push(format!(
+                    "{path}: is not a signed document or the signed catalog"
+                )),
+            }
+        }
+        if catalogs == 0 {
+            problems.push(format!("{catalog_path}: the signed catalog is missing"));
+        }
+        roots.sort_unstable();
+        let count = roots.len() as u64;
+        if count == 0 || count > MAX_ROOTS || roots.iter().zip(1..).any(|(n, i)| *n != i) {
+            problems.push(format!("the roots are not numbered 1 to {count}"));
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+
+        let mut listed = vec![TIMESTAMP.to_string()];
+        let found = (|| -> Result<(u64, u64), String> {
+            let timestamp: Listing = document(signed, TIMESTAMP)?;
+            let meta = timestamp
+                .meta
+                .get("snapshot.json")
+                .ok_or("trust/timestamp.json does not list the snapshot")?;
+            let path = format!("{TRUST}{}.snapshot.json", meta.version);
+            let snapshot: Listing = listed_document(signed, &path, meta, TIMESTAMP)?;
+            listed.push(path.clone());
+            let mut generation = None;
+            for (name, meta) in &snapshot.meta {
+                let role = name
+                    .strip_suffix(".json")
+                    .filter(|role| valid_role(role))
+                    .ok_or_else(|| format!("{path} lists {name:.64}"))?;
+                let document = format!("{TRUST}{}.{role}.json", meta.version);
+                let targets: Targets = listed_document(signed, &document, meta, &path)?;
+                if role == PUBLISHER {
+                    generation = Some(meta.version);
+                    let entry = targets
+                        .targets
+                        .get(CATALOG_FILE)
+                        .filter(|t| t.length == catalog.len() as u64)
+                        .filter(|t| t.hashes.sha256 == sha256(catalog));
+                    if entry.is_none() {
+                        return Err(format!(
+                            "{document} does not sign the generated catalog.json"
+                        ));
+                    }
+                }
+                listed.push(document);
+            }
+            let generation =
+                generation.ok_or_else(|| format!("{path} does not list {PUBLISHER}.json"))?;
+            Ok((timestamp.version, generation))
+        })();
+        let (version, generation) = found.map_err(|e| vec![e])?;
+        for path in signed.keys() {
+            let unlisted = matches!(kind(path), Some(Kind::Document(_, role)) if role != "root");
+            if unlisted && !listed.contains(path) {
+                problems.push(format!("{path}: is not listed by the snapshot"));
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        Ok(Self {
+            version,
+            generation,
+            roots: count,
+        })
+    }
+}
+
+fn document<T: DeserializeOwned>(signed: &Files, path: &str) -> Result<T, String> {
+    let bytes = signed
+        .get(path)
+        .ok_or_else(|| format!("{path} is missing"))?;
+    parse(path, bytes)
+}
+
+fn parse<T: DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T, String> {
+    serde_json::from_slice::<Signed<T>>(bytes)
+        .map(|document| document.signed)
+        .map_err(|e| format!("{path} is not valid: {:.200}", e.to_string()))
+}
+
+/// A document as `parent` lists it: by version, length and hash.
+fn listed_document<T: DeserializeOwned>(
+    signed: &Files,
+    path: &str,
+    meta: &Meta,
+    parent: &str,
+) -> Result<T, String> {
+    let bytes = signed
+        .get(path)
+        .ok_or_else(|| format!("{path} is missing, but {parent} lists it"))?;
+    let hash = meta
+        .hashes
+        .as_ref()
+        .ok_or_else(|| format!("{parent} lists {path} without its hash"))?;
+    if hash.sha256 != sha256(bytes) || meta.length.is_some_and(|l| l != bytes.len() as u64) {
+        return Err(format!("{path} is not the one that {parent} lists"));
+    }
+    #[derive(Deserialize)]
+    struct Version {
+        version: u64,
+    }
+    let version: Version = parse(path, bytes)?;
+    if version.version != meta.version {
+        return Err(format!("{path} is not version {}", meta.version));
+    }
+    parse(path, bytes)
+}
+
+/// What the host has published so far.
+struct Published {
+    site: PathBuf,
+    timestamp: Option<Current>,
+}
+
+/// The publication that readers see now.
+struct Current {
+    bytes: Vec<u8>,
+    version: u64,
+    generation: u64,
+}
+
+impl Published {
+    fn read(site: &Path) -> Result<Self, String> {
+        let mut published = Self {
+            site: site.to_path_buf(),
+            timestamp: None,
+        };
+        if fs::symlink_metadata(site).is_err() {
+            return Ok(published);
+        }
+        read::folder(site).map_err(|e| format!("{}: {e}", site.display()))?;
+        let fail = |e: String| format!("the host's current publication cannot be read: {e}");
+        let Some(bytes) = published
+            .file(TIMESTAMP, MAX_DOCUMENT_BYTES)
+            .map_err(fail)?
+        else {
+            return Ok(published);
+        };
+        let timestamp: Listing = parse(TIMESTAMP, &bytes).map_err(fail)?;
+        let snapshot = timestamp
+            .meta
+            .get("snapshot.json")
+            .map(|meta| format!("{TRUST}{}.snapshot.json", meta.version))
+            .ok_or_else(|| fail("no snapshot".into()))?;
+        let missing = || fail(format!("{snapshot} is missing"));
+        let snapshot_bytes = published
+            .file(&snapshot, MAX_DOCUMENT_BYTES)
+            .map_err(fail)?
+            .ok_or_else(missing)?;
+        let snapshot: Listing = parse(&snapshot, &snapshot_bytes).map_err(fail)?;
+        let generation = snapshot
+            .meta
+            .get(&format!("{PUBLISHER}.json"))
+            .map(|meta| meta.version)
+            .ok_or_else(|| fail(format!("no {PUBLISHER}")))?;
+        published.timestamp = Some(Current {
+            bytes,
+            version: timestamp.version,
+            generation,
+        });
+        Ok(published)
+    }
+
+    fn file(&self, path: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+        host_file(
+            &local(&self.site, path).ok_or("not a plain relative path")?,
+            max,
+        )
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        local(&self.site, path).is_some_and(|p| fs::symlink_metadata(p).is_ok())
+    }
+}
+
+/// A file on the host, if there is one: at most `max` bytes and one more,
+/// which is enough to tell a larger file apart.
+fn host_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
+    let Ok(kind) = fs::symlink_metadata(path) else {
+        return Ok(None);
+    };
+    if !kind.is_file() {
+        return Err("is not a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|f| f.take(max.saturating_add(1)).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(Some(bytes))
+}
+
+/// `path` below `site`, if it is made of plain names.
+fn local(site: &Path, path: &str) -> Option<PathBuf> {
+    let mut local = site.to_path_buf();
+    for part in path.split('/') {
+        let plain = !part.is_empty()
+            && !part.starts_with('.')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        if !plain {
+            return None;
+        }
+        local.push(part);
+    }
+    Some(local)
+}
+
+enum Kind {
+    Catalog,
+    Timestamp,
+    /// `trust/<version>.<role>.json`.
+    Document(u64, String),
+}
+
+fn kind(path: &str) -> Option<Kind> {
+    if path == TIMESTAMP {
+        return Some(Kind::Timestamp);
+    }
+    if let Some(hash) = path.strip_suffix(&format!(".{CATALOG_FILE}")) {
+        let hex = hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        return hex.then_some(Kind::Catalog);
+    }
+    let (version, role) = path
+        .strip_prefix(TRUST)?
+        .strip_suffix(".json")?
+        .split_once('.')?;
+    let plain = !version.starts_with('0') && version.bytes().all(|b| b.is_ascii_digit());
+    let version = version.parse().ok().filter(|_| plain)?;
+    valid_role(role).then(|| Kind::Document(version, role.to_string()))
+}
+
+/// The names of roles in this registry: lowercase words and hyphens.
+fn valid_role(role: &str) -> bool {
+    (1..=64).contains(&role.len())
+        && role
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn generation_of(path: &str) -> Option<u64> {
+    match kind(path)? {
+        Kind::Document(n, role) if role == PUBLISHER => Some(n),
+        _ => None,
+    }
+}
+
+/// Where a file goes in the upload order: what the timestamp leads to
+/// comes before it, and everything a document lists before the document.
+fn order(path: &str) -> (u8, u64, String) {
+    let rank = |rank| (rank, 0, path.to_string());
+    match kind(path) {
+        _ if path.starts_with("media/") => rank(0),
+        _ if path.starts_with("details/") => rank(1),
+        Some(Kind::Catalog) => rank(2),
+        Some(Kind::Document(n, role)) => match role.as_str() {
+            "root" => (3, n, String::new()),
+            "targets" => (4, n, String::new()),
+            "snapshot" => (6, n, String::new()),
+            _ => (5, n, role),
+        },
+        Some(Kind::Timestamp) => rank(7),
+        None => rank(8),
+    }
+}

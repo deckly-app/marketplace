@@ -1,0 +1,500 @@
+//! Publishing generated catalogs with signed documents to a host, and reading
+//! them back over HTTP the way Deckly will: signed snapshot first, then
+//! details and images checked against it.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod common;
+mod http;
+
+use common::*;
+use deckly_catalog::Offer;
+use deckly_registry::publish::{Publication, upload};
+use deckly_trust::testing::{Authority, Edition, Files};
+use deckly_trust::{Store, TrustRoot};
+use http::Server;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tempfile::TempDir;
+
+/// A registry, the keys that sign its catalogs, and an empty host folder.
+struct Setup {
+    registry: Registry,
+    authority: Authority,
+    site: PathBuf,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let registry = Registry::fixture();
+        let site = registry.out("site");
+        fs::create_dir(&site).unwrap();
+        Self {
+            registry,
+            authority: Authority::new().unwrap(),
+            site,
+        }
+    }
+
+    /// Generates the registry as it is now into the folder `name`.
+    fn generate(&self, name: &str) -> PathBuf {
+        self.registry.generate(name).success();
+        self.registry.out(name)
+    }
+
+    fn sign(&self, generation: u64, generated: &Path) -> Files {
+        self.sign_edition(&edition(generation, generated))
+    }
+
+    fn sign_edition(&self, edition: &Edition) -> Files {
+        self.authority.publish(edition).unwrap()
+    }
+
+    fn prepare(&self, generated: &Path, signed: &Files) -> Result<Publication, Vec<String>> {
+        Publication::prepare(generated, signed, &self.site)
+    }
+
+    #[track_caller]
+    fn publish(&self, generated: &Path, signed: &Files) {
+        self.prepare(generated, signed)
+            .unwrap()
+            .finish(&self.site)
+            .unwrap();
+    }
+
+    #[track_caller]
+    fn refused(&self, generated: &Path, signed: &Files, expected: &str) {
+        let before = tree(&self.site);
+        let problems = self.prepare(generated, signed).err().unwrap_or_default();
+        assert!(
+            problems.iter().any(|p| p.contains(expected)),
+            "expected {expected:?}, got {problems:?}"
+        );
+        assert_eq!(tree(&self.site), before, "the host changed");
+    }
+
+    /// A second generation: changed details and a new screenshot.
+    fn change(&self) {
+        let media = self.registry.plugin(SKY).join("media");
+        let mut png = fs::read(media.join("screenshot.png")).unwrap();
+        png.extend_from_slice(b"another approved screenshot");
+        fs::write(media.join("screenshot-2.png"), &png).unwrap();
+        edit(&self.registry.release(SKY, "0.0.2"), |release| {
+            release["changelog"] = "Adds Storm Radar, now with clouds.".into();
+            let screenshot = &mut release["media"]["screenshots"][0];
+            screenshot["file"] = "screenshot-2.png".into();
+            screenshot["sha256"] = deckly_catalog::sha256(&png).into();
+            screenshot["bytes"] = png.len().into();
+        });
+    }
+}
+
+fn edition(generation: u64, generated: &Path) -> Edition {
+    Edition::new(
+        generation,
+        &fs::read(generated.join("catalog.json")).unwrap(),
+    )
+}
+
+/// A Deckly with its own state folder, which trusts the test root.
+struct Reader {
+    dir: TempDir,
+    root: Vec<u8>,
+}
+
+/// What a reader saw of one generation.
+#[derive(Debug, PartialEq)]
+struct Read {
+    generation: u64,
+    catalog: Vec<u8>,
+    /// Every details document and image, by path.
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl Reader {
+    fn new(authority: &Authority) -> Self {
+        Self {
+            dir: TempDir::new().unwrap(),
+            root: authority.first_root().to_vec(),
+        }
+    }
+
+    /// Another Deckly that has seen what this one has.
+    fn copy(&self) -> Self {
+        let dir = TempDir::new().unwrap();
+        common::copy(self.dir.path(), dir.path());
+        Self {
+            dir,
+            root: self.root.clone(),
+        }
+    }
+
+    /// Refreshes the signed snapshot, then loads the details and the images
+    /// of every approved release, each checked against the signed catalog.
+    fn read(&self, server: &Server) -> Result<Read, String> {
+        let addr = server.addr;
+        let store = Store::new(self.dir.path(), TrustRoot::test(&self.root).unwrap());
+        let fresh = store.refresh(|path| http::get(addr, path))?;
+        let snapshot = fresh.snapshot();
+        let mut files = BTreeMap::new();
+        let mut client = deckly_catalog::Client::new(|path: &str, max| {
+            let bytes = http::fetch(addr, path, max)?;
+            files.insert(path.to_string(), bytes.clone());
+            Ok(bytes)
+        });
+        for listing in &snapshot.catalog().listings {
+            for release in &listing.releases {
+                let offer = Offer {
+                    listing,
+                    release,
+                    package: &release.packages[0],
+                };
+                let details = client.details(&offer)?;
+                client.image(&release.icon)?;
+                for image in details.screenshots.iter().chain(&details.banner) {
+                    client.image(image)?;
+                }
+            }
+        }
+        Ok(Read {
+            generation: snapshot.generation(),
+            catalog: snapshot.bytes().to_vec(),
+            files,
+        })
+    }
+}
+
+fn write_tree(dir: &Path, files: &Files) {
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+#[test]
+fn a_published_snapshot_is_read_completely_over_http() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    let signed = setup.registry.out("signed");
+    write_tree(&signed, &setup.sign(1, &generated));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_deckly-registry"))
+        .args([OsStr::new("publish"), generated.as_os_str()])
+        .args([signed.as_os_str(), setup.site.as_os_str()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let server = Server::start(&setup.site);
+    let read = Reader::new(&setup.authority).read(&server).unwrap();
+    assert_eq!(read.generation, 1);
+    assert_eq!(
+        read.catalog,
+        fs::read(generated.join("catalog.json")).unwrap()
+    );
+    // Every details document and image, exactly as generated.
+    let mut expected = tree(&generated);
+    expected.remove("catalog.json");
+    assert_eq!(read.files, expected);
+    assert!(read.files.keys().any(|p| p.starts_with("details/")));
+    assert!(read.files.keys().any(|p| p.starts_with("media/")));
+    // Only signed or content-addressed files are on the host: never the
+    // unsigned index, which nothing could check.
+    let published = tree(&setup.site);
+    assert!(!published.contains_key("catalog.json"));
+    assert!(published.contains_key("trust/timestamp.json"));
+    let requests = server.take_requests();
+    assert!(requests.contains(&"/trust/timestamp.json".to_string()));
+}
+
+#[test]
+fn uploads_follow_the_contract_order_and_end_with_the_timestamp() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    let publication = setup
+        .prepare(&generated, &setup.sign(1, &generated))
+        .unwrap();
+    let paths: Vec<_> = publication
+        .uploads()
+        .iter()
+        .map(|u| u.path.as_str())
+        .collect();
+    let kind = |path: &str| match path {
+        p if p.starts_with("media/") => 0,
+        p if p.starts_with("details/") => 1,
+        p if p.ends_with(".catalog.json") && !p.starts_with("trust/") => 2,
+        p if p.ends_with(".root.json") => 3,
+        p if p.ends_with(".targets.json") => 4,
+        p if p.ends_with(".catalog-publisher.json") => 5,
+        p if p.ends_with(".snapshot.json") => 6,
+        "trust/timestamp.json" => 7,
+        other => panic!("unexpected upload {other}"),
+    };
+    let kinds: Vec<_> = paths.iter().map(|p| kind(p)).collect();
+    let mut sorted = kinds.clone();
+    sorted.sort();
+    assert_eq!(kinds, sorted, "{paths:?}");
+    assert_eq!(paths.last(), Some(&"trust/timestamp.json"));
+    assert_eq!(sorted.iter().filter(|k| **k == 7).count(), 1);
+}
+
+#[test]
+fn an_interrupted_publish_leaves_the_previous_generation_readable() {
+    let setup = Setup::new();
+    let first = setup.generate("first");
+    setup.publish(&first, &setup.sign(1, &first));
+    let server = Server::start(&setup.site);
+    let first_reader = Reader::new(&setup.authority);
+    let previous = first_reader.read(&server).unwrap();
+    assert_eq!(previous.generation, 1);
+    let published = tree(&setup.site);
+
+    setup.change();
+    let second = setup.generate("second");
+    let signed = setup.sign(2, &second);
+    let publication = setup.prepare(&second, &signed).unwrap();
+    let steps = publication.uploads().len();
+    assert!(steps >= 5, "{steps} uploads");
+
+    // Stopped after each step: a client that had the last generation, and
+    // one that starts now, both read all of it.
+    for done in 0..steps {
+        fs::remove_dir_all(&setup.site).unwrap();
+        copy_tree(&published, &setup.site);
+        for step in &publication.uploads()[..done] {
+            upload(&setup.site, step).unwrap();
+        }
+        let seen = first_reader.copy();
+        assert_eq!(
+            seen.read(&server).unwrap(),
+            previous,
+            "after {done} uploads"
+        );
+        let new = Reader::new(&setup.authority);
+        assert_eq!(new.read(&server).unwrap(), previous, "after {done} uploads");
+
+        // Running the same publication again completes it.
+        setup
+            .prepare(&second, &signed)
+            .unwrap()
+            .finish(&setup.site)
+            .unwrap();
+        assert_eq!(seen.read(&server).unwrap().generation, 2);
+        let read = Reader::new(&setup.authority).read(&server).unwrap();
+        assert_eq!(read.generation, 2);
+    }
+
+    let read = first_reader.read(&server).unwrap();
+    assert_eq!(read.generation, 2);
+    assert_ne!(read.files, previous.files);
+    // Clients that browse the saved first generation still find its files.
+    for (path, bytes) in &previous.files {
+        assert_eq!(fs::read(setup.site.join(path)).unwrap(), *bytes, "{path}");
+    }
+}
+
+fn copy_tree(files: &BTreeMap<String, Vec<u8>>, dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    write_tree(dir, files);
+}
+
+#[test]
+fn a_repeated_publication_uploads_nothing() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    let signed = setup.sign(1, &generated);
+    setup.publish(&generated, &signed);
+    let before = tree(&setup.site);
+    let again = setup.prepare(&generated, &signed).unwrap();
+    assert!(again.uploads().is_empty(), "{:?}", again.uploads());
+    again.finish(&setup.site).unwrap();
+    assert_eq!(tree(&setup.site), before);
+}
+
+#[test]
+fn a_missing_asset_is_refused_before_anything_is_uploaded() {
+    for dir in ["details", "media"] {
+        let setup = Setup::new();
+        let generated = setup.generate("generated");
+        let signed = setup.sign(1, &generated);
+        let file = fs::read_dir(generated.join(dir))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::remove_file(&file).unwrap();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        setup.refused(&generated, &signed, &format!("{dir}/{name}"));
+        assert!(tree(&setup.site).is_empty());
+    }
+}
+
+#[test]
+fn a_missing_asset_on_the_host_is_an_explicit_error() {
+    for dir in ["details", "media"] {
+        let setup = Setup::new();
+        let generated = setup.generate("generated");
+        setup.publish(&generated, &setup.sign(1, &generated));
+        let server = Server::start(&setup.site);
+        for file in fs::read_dir(setup.site.join(dir)).unwrap() {
+            fs::remove_file(file.unwrap().path()).unwrap();
+        }
+        let error = Reader::new(&setup.authority).read(&server).unwrap_err();
+        assert!(
+            error.contains(&format!("{dir}/")) && error.contains("not found"),
+            "{error}"
+        );
+    }
+}
+
+/// Files with the right name and size but other content.
+#[test]
+fn substituted_details_and_media_are_refused() {
+    for dir in ["details", "media"] {
+        // On the host, after publishing: the reader refuses to use them.
+        let setup = Setup::new();
+        let generated = setup.generate("generated");
+        let signed = setup.sign(1, &generated);
+        setup.publish(&generated, &signed);
+        let server = Server::start(&setup.site);
+        let substituted = substitute(&setup.site.join(dir));
+        let error = Reader::new(&setup.authority).read(&server).unwrap_err();
+        assert!(error.contains("is not the approved file"), "{error}");
+        // And the publisher does not paper over it.
+        setup.refused(&generated, &signed, &substituted);
+
+        // In the generated folder, before publishing: nothing is uploaded.
+        let setup = Setup::new();
+        let generated = setup.generate("generated");
+        let signed = setup.sign(1, &generated);
+        let substituted = substitute(&generated.join(dir));
+        setup.refused(&generated, &signed, &substituted);
+        assert!(tree(&setup.site).is_empty());
+    }
+}
+
+/// Changes the last byte of each file in `dir`; returns one of the paths.
+fn substitute(dir: &Path) -> String {
+    let mut name = String::new();
+    for file in fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        let mut bytes = fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&path, bytes).unwrap();
+        name = path.file_name().unwrap().to_str().unwrap().to_string();
+    }
+    format!("{}/{name}", dir.file_name().unwrap().to_str().unwrap())
+}
+
+#[test]
+fn a_generation_number_is_never_reused_for_other_content() {
+    let setup = Setup::new();
+    let first = setup.generate("first");
+    setup.publish(&first, &setup.sign(1, &first));
+    let server = Server::start(&setup.site);
+    let previous = Reader::new(&setup.authority).read(&server).unwrap();
+
+    setup.change();
+    let second = setup.generate("second");
+    let mut reused = edition(1, &second);
+    reused.revision = 2;
+    setup.refused(&second, &setup.sign_edition(&reused), "generation 1");
+
+    // Not even for the same catalog, issued again.
+    let mut renewed = edition(1, &first);
+    renewed.revision = 2;
+    renewed.issued += std::time::Duration::from_secs(1);
+    setup.refused(&first, &setup.sign_edition(&renewed), "generation 1");
+
+    // Nor the publication number.
+    let mut same_revision = edition(2, &second);
+    same_revision.revision = 1;
+    setup.refused(&second, &setup.sign_edition(&same_revision), "version 1");
+    assert_eq!(
+        Reader::new(&setup.authority).read(&server).unwrap(),
+        previous
+    );
+
+    // A higher generation goes through, and after it no lower one.
+    setup.publish(&second, &setup.sign(3, &second));
+    let mut lower = edition(2, &first);
+    lower.revision = 4;
+    setup.refused(&first, &setup.sign_edition(&lower), "generation 2");
+    assert_eq!(
+        Reader::new(&setup.authority)
+            .read(&server)
+            .unwrap()
+            .generation,
+        3
+    );
+}
+
+#[test]
+fn a_renewal_keeps_the_generation_and_raises_the_version() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    let first = edition(1, &generated);
+    setup.publish(&generated, &setup.sign_edition(&first));
+    let mut renewed = first.clone();
+    renewed.revision = 2;
+    renewed.expires += std::time::Duration::from_secs(60 * 60);
+    let publication = setup
+        .prepare(&generated, &setup.sign_edition(&renewed))
+        .unwrap();
+    let paths: Vec<_> = publication
+        .uploads()
+        .iter()
+        .map(|u| u.path.as_str())
+        .collect();
+    assert_eq!(paths, ["trust/2.snapshot.json", "trust/timestamp.json"]);
+    publication.finish(&setup.site).unwrap();
+    let server = Server::start(&setup.site);
+    assert_eq!(
+        Reader::new(&setup.authority)
+            .read(&server)
+            .unwrap()
+            .generation,
+        1
+    );
+}
+
+#[test]
+fn signed_documents_must_belong_to_the_generated_catalog() {
+    let setup = Setup::new();
+    let first = setup.generate("first");
+    setup.change();
+    let second = setup.generate("second");
+    setup.refused(&second, &setup.sign(1, &first), "not the generated catalog");
+
+    // Each document is authentic, but they are from two publications.
+    let mut mixed = setup.sign(2, &second);
+    let other = setup.sign(3, &second);
+    mixed.insert(
+        "trust/timestamp.json".into(),
+        other["trust/timestamp.json"].clone(),
+    );
+    setup.refused(&second, &mixed, "trust/3.snapshot.json");
+
+    let mut extra = setup.sign(1, &second);
+    extra.insert("trust/notes.txt".into(), b"hello".to_vec());
+    setup.refused(&second, &extra, "trust/notes.txt");
+
+    let mut unsigned = setup.sign(1, &second);
+    unsigned.insert(
+        "catalog.json".into(),
+        fs::read(second.join("catalog.json")).unwrap(),
+    );
+    setup.refused(&second, &unsigned, "catalog.json: is not");
+
+    // The generated folder holds the catalog and its files, nothing else.
+    fs::write(second.join("media/extra.png"), b"x").unwrap();
+    setup.refused(&second, &setup.sign(1, &second), "media/extra.png");
+}
