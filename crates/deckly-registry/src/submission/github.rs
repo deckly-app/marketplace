@@ -85,12 +85,12 @@ struct TreeEntry {
     sha: String,
 }
 
-fn is_hex(text: &str) -> bool {
+pub fn is_hex(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl GitHub<'_> {
-    fn json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
+    pub fn json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
         let path = format!("repos/{}{path}", self.name);
         let answer = self.outside.github(&path, JSON, MAX_JSON_BYTES)?;
         serde_json::from_slice(&answer)

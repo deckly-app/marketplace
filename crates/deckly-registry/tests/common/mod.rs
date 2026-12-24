@@ -1,7 +1,7 @@
 //! Runs the two real programs against copies of the fixture registry.
 #![allow(dead_code)]
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -116,10 +116,80 @@ impl Registry {
     }
 }
 
-pub fn edit(path: &Path, change: impl FnOnce(&mut Value)) {
+/// Changes a JSON file by hand. A change of an approved release needs
+/// [`approve_by_hand`] too, which [`edit`] does.
+pub fn edit_only(path: &Path, change: impl FnOnce(&mut Value)) {
     let mut value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     change(&mut value);
     fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+/// Changes a record as if it had been approved like that.
+pub fn edit(path: &Path, change: impl FnOnce(&mut Value)) {
+    edit_only(path, change);
+    if path.parent().unwrap().ends_with("releases") {
+        approve_by_hand(path);
+    }
+}
+
+pub fn approval(release: &Path) -> PathBuf {
+    let plugin = release.parent().unwrap().parent().unwrap();
+    plugin.join("approvals").join(release.file_name().unwrap())
+}
+
+/// Writes a made-up approval of the release record `path` if it is approved,
+/// and removes the one of a release that is pending again.
+pub fn approve_by_hand(path: &Path) {
+    let text = fs::read_to_string(path).unwrap();
+    let record: Value = serde_json::from_str(&text).unwrap();
+    let place = approval(path);
+    if record["review"] == "pending" {
+        let _ = fs::remove_file(&place);
+    }
+    if record["review"] != "approved" {
+        return;
+    }
+    let plugin = path.parent().unwrap().parent().unwrap();
+    let plugin = fs::read(plugin.join("plugin.json")).unwrap();
+    let plugin: Value = serde_json::from_slice(&plugin).unwrap();
+    let submitted = as_submitted(&text);
+    let (id, version) = (plugin["id"].as_str().unwrap(), &record["version"]);
+    // In the order the program writes them: the candidate is their SHA-256.
+    let files = format!(
+        r#"[{{"path":"plugins/{id}/releases/{}","sha256":"{}"}}]"#,
+        path.file_name().unwrap().to_str().unwrap(),
+        deckly_catalog::sha256(submitted.as_bytes())
+    );
+    let account = match plugin["publisher"]["id"].as_str().unwrap() {
+        "deckly" => 100,
+        "example-tabletop" => 300,
+        _ => 200,
+    };
+    let approval = json!({
+        "id": id, "version": version, "publisher": plugin["publisher"]["id"],
+        "authorization": "independent review", "approver": 11,
+        "approved_at": "2026-01-02T03:04:05Z", "run": 1, "pull_request": 1,
+        "head": "1".repeat(40), "registry": "2".repeat(40),
+        "submitter": account, "pushers": [account], "publisher_account": account,
+        "builders": [format!(
+            "deckly-fixtures/workflows/.github/workflows/build-plugin.yml@{}", "b".repeat(40)
+        )],
+        "previous": null, "candidate": deckly_catalog::sha256(files.as_bytes()),
+        "files": serde_json::from_str::<Value>(&files).unwrap(), "superseded": []
+    });
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    let mut text = serde_json::to_string_pretty(&approval).unwrap();
+    text.push('\n');
+    fs::write(&place, text).unwrap();
+}
+
+/// The approved record as it was submitted.
+fn as_submitted(text: &str) -> String {
+    let changed = text
+        .replacen(r#""review": "approved""#, r#""review": "pending""#, 1)
+        .replacen(r#""review":"approved""#, r#""review":"pending""#, 1);
+    assert_ne!(changed, text);
+    changed
 }
 
 /// Every file below `dir` with its content.

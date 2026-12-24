@@ -31,6 +31,17 @@ pub enum Review {
     Superseded,
 }
 
+impl Review {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+            Self::Superseded => "superseded",
+        }
+    }
+}
+
 /// `plugins/<id>/releases/<version>.json`: one proposed release and the
 /// decision about it.
 #[derive(Debug, Deserialize)]

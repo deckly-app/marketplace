@@ -33,8 +33,10 @@ fn with_manifest(change: impl FnOnce(&mut serde_json::Value)) -> Submission {
 
 #[test]
 fn a_good_submission_has_one_complete_report() {
-    let submission = Submission::good();
-    let report = submission.warned(Check::Access, "new access: Network: alerts.example.com");
+    let submission = Submission::good().open();
+    submission.warned(Check::Access, "new access: Network: alerts.example.com");
+    let report = submission.check_pull();
+    assert_eq!(report.blockers.count, 0, "{:?}", report.blockers);
     assert_eq!(report.warnings.count, 1, "{:?}", report.warnings);
     assert!(report.checks.iter().all(|(check, status)| {
         *status
@@ -60,7 +62,7 @@ fn a_good_submission_has_one_complete_report() {
     let out = submission.registry.out("report");
     submission::write(&report, &out).unwrap();
     let first = tree(&out);
-    submission::write(&submission.check(), &out).unwrap();
+    submission::write(&submission.check_pull(), &out).unwrap();
     assert_eq!(tree(&out), first);
     assert_eq!(
         first.keys().collect::<Vec<_>>(),
@@ -149,11 +151,9 @@ fn the_publisher_owns_the_id_and_the_repository() {
     let plugin = |change: fn(&mut serde_json::Value)| {
         with(|s| edit(&s.submitted.plugin(SKY).join("plugin.json"), change))
     };
-    plugin(|p| p["publisher"] = json!({"id": "newcomer", "name": "Newcomer"}))
-        .blocked(Publisher, "changes the publisher");
-    plugin(|p| p["publisher"]["id"] = "newcomer".into()).blocked(
-        Publisher,
-        "no maintainer has confirmed the publisher newcomer",
+    plugin(|p| p["publisher"] = json!({"id": "newcomer", "name": "Newcomer"})).blocked(
+        Check::Record,
+        "moving a plugin needs a separate transfer review",
     );
     plugin(|p| p["publisher"]["name"] = "Sky Labs".into()).warned(Publisher, "name was");
     // Only com.deckly.* has the Deckly badge.
@@ -204,6 +204,18 @@ fn a_new_id_stays_out_of_the_namespaces_of_others() {
     new_listing("com.deckly.sky", "deckly").blocked(Publisher, "the project's own");
     new_listing("com.example.Dice.extra", "community")
         .blocked(Publisher, "shares a namespace with com.example.dice");
+    let newcomer = new_listing("com.example.sun", "community");
+    let folder = newcomer.submitted.plugin("com.example.sun");
+    for file in ["plugin.json", "releases/0.0.2.json"] {
+        let file = folder.join(file);
+        let text = fs::read_to_string(&file).unwrap();
+        let text = text.replace(REPOSITORY, "newcomer/sun");
+        fs::write(&file, text.replace("example-sky-labs", "newcomer")).unwrap();
+    }
+    newcomer.blocked(
+        Publisher,
+        "no maintainer has confirmed the publisher newcomer",
+    );
     let fine = new_listing("com.example.sun", "community").check();
     assert!(!fine.blockers.first.iter().any(|b| b.check == Publisher));
     assert!(

@@ -46,9 +46,20 @@ pub fn file(path: &Path, max: u64) -> Result<Vec<u8>, String> {
 }
 
 /// The largest record.
-const MAX_RECORD_BYTES: u64 = 256 * 1024;
+pub const MAX_RECORD_BYTES: u64 = 256 * 1024;
 
 pub fn json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let bytes = file(path, MAX_RECORD_BYTES)?;
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+/// The commit that a git checkout is of. It has to name the commit, not a
+/// branch.
+pub fn checked_out(checkout: &Path) -> Result<String, String> {
+    let head = file(&checkout.join(".git").join("HEAD"), 256)?;
+    let head = String::from_utf8_lossy(&head).trim_end().to_owned();
+    if !crate::approval::is_commit(&head) {
+        return Err("is not a checkout of one commit".into());
+    }
+    Ok(head)
 }

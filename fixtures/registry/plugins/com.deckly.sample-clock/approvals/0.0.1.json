@@ -1,0 +1,29 @@
+{
+  "approved_at": "2026-01-02T03:04:05Z",
+  "approver": 11,
+  "authorization": "independent review",
+  "builders": [
+    "deckly-fixtures/workflows/.github/workflows/build-plugin.yml@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  ],
+  "candidate": "2eff84f0b431a5203a2f01440280d98ece99f69414b5aa0c52ffc15855212064",
+  "files": [
+    {
+      "path": "plugins/com.deckly.sample-clock/releases/0.0.1.json",
+      "sha256": "0119f3cf0c74959ecb470b40b500c23c99a511a4aa3bb26479d3eb2ff1cddf6a"
+    }
+  ],
+  "head": "1111111111111111111111111111111111111111",
+  "id": "com.deckly.sample-clock",
+  "previous": null,
+  "publisher": "deckly",
+  "publisher_account": 100,
+  "pull_request": 1,
+  "pushers": [
+    100
+  ],
+  "registry": "2222222222222222222222222222222222222222",
+  "run": 1,
+  "submitter": 100,
+  "superseded": [],
+  "version": "0.0.1"
+}

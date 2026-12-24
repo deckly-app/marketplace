@@ -1,9 +1,10 @@
 //! Reads and checks the Marketplace registry and generates its catalog.
 //!
 //! The registry is a folder of records, one plugin per folder:
-//! `plugins/<id>/plugin.json`, `plugins/<id>/releases/<version>.json` and
-//! `plugins/<id>/media/`. See `docs/registry.md`.
+//! `plugins/<id>/plugin.json`, `plugins/<id>/releases/<version>.json`,
+//! `plugins/<id>/approvals/<version>.json` and `plugins/<id>/media/`. See `docs/registry.md`.
 
+mod approval;
 mod clients;
 mod identity;
 mod image;
@@ -13,12 +14,15 @@ mod record;
 pub mod submission;
 mod write;
 
+pub use approval::Authorization;
 pub use write::write;
 
+use approval::Approval;
 use deckly_catalog::limits::{MAX_CATALOG_BYTES, MAX_LISTINGS, MAX_RELEASES, MAX_TARGETS};
 use deckly_catalog::{CATALOG_FILE, Catalog, FORMAT, Listing, Publisher};
 use identity::Identities;
 use record::Review;
+use semver::Version;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -144,7 +148,7 @@ impl Loader<'_> {
 
     fn plugin(&mut self, dir: &Path) -> Option<Listing> {
         for path in self.entries(dir, 16)? {
-            if !["plugin.json", "releases", "media"]
+            if !["plugin.json", "releases", "approvals", "media"]
                 .iter()
                 .any(|name| path.ends_with(name))
             {
@@ -191,11 +195,12 @@ impl Loader<'_> {
         }
 
         let mut record = listing.clone();
+        let approvals = self.approvals(dir, &listing)?;
         for path in self.entries(&dir.join("releases"), MAX_RELEASES)? {
             if self.problems.len() == MAX_PROBLEMS {
                 break;
             }
-            match self.release(dir, &path, &listing) {
+            match self.release(dir, &path, &listing, &approvals) {
                 Ok((review, release)) => {
                     if review == Review::Approved {
                         listing.releases.push(release.clone());
@@ -209,9 +214,54 @@ impl Loader<'_> {
                 }
             }
         }
+        for (version, (path, _)) in approvals {
+            if !dir
+                .join("releases")
+                .join(format!("{version}.json"))
+                .exists()
+            {
+                self.problem(&path, "there is no record of this release");
+            }
+        }
         listing.releases.sort_by(|a, b| b.version.cmp(&a.version));
         self.snapshot.records.push(record);
         Some(listing)
+    }
+
+    /// The valid approvals of a plugin with their files, by version.
+    fn approvals(
+        &mut self,
+        dir: &Path,
+        listing: &Listing,
+    ) -> Option<BTreeMap<Version, (PathBuf, Approval)>> {
+        let folder = dir.join("approvals");
+        let mut approvals = BTreeMap::new();
+        // A plugin without an approved release has none.
+        if std::fs::symlink_metadata(&folder).is_err() {
+            return Some(approvals);
+        }
+        for path in self.entries(&folder, MAX_RELEASES)? {
+            let approval: Approval = match read::json(&path) {
+                Ok(approval) => approval,
+                Err(e) => {
+                    self.problem(&path, e);
+                    continue;
+                }
+            };
+            let mut problems = approval.problems(listing);
+            let file = format!("{}.json", approval.version);
+            if path.file_name() != Some(file.as_ref()) {
+                problems.push(format!("belongs in {file}"));
+            }
+            if problems.is_empty() {
+                approvals.insert(approval.version.clone(), (path, approval));
+                continue;
+            }
+            for problem in problems {
+                self.problem(&path, problem);
+            }
+        }
+        Some(approvals)
     }
 
     /// Checks one release record, and keeps its files if it is approved.
@@ -220,8 +270,11 @@ impl Loader<'_> {
         dir: &Path,
         path: &Path,
         listing: &Listing,
+        approvals: &BTreeMap<Version, (PathBuf, Approval)>,
     ) -> Result<(Review, deckly_catalog::Release), Vec<String>> {
-        let record: record::Release = read::json(path).map_err(|e| vec![e])?;
+        let bytes = read::file(path, read::MAX_RECORD_BYTES).map_err(|e| vec![e])?;
+        let record: record::Release =
+            serde_json::from_slice(&bytes).map_err(|e| vec![e.to_string()])?;
 
         // Check the identity before copying it into details, paths or errors.
         if !deckly_catalog::valid_id(&record.id) {
@@ -276,6 +329,21 @@ impl Loader<'_> {
         }
         if !problems.is_empty() {
             return Err(problems);
+        }
+        let approval = approvals.get(&record.version).map(|(_, approval)| approval);
+        match (record.review, approval) {
+            (Review::Approved, None) => {
+                return Err(vec![
+                    "is approved without a valid record of the approval".into(),
+                ]);
+            }
+            (Review::Approved, Some(approval)) if !approval.covers(&bytes) => {
+                return Err(vec!["is not what was approved".into()]);
+            }
+            (Review::Pending, Some(_)) => {
+                return Err(vec!["is pending, but there is an approval of it".into()]);
+            }
+            _ => {}
         }
         // A candidate's images need not be in the registry.
         let media = dir.join("media");

@@ -18,6 +18,8 @@ pub struct Checker<'a> {
     pub facts: Facts,
     pub outside: &'a dyn Outside,
     pub policy: &'a Policy,
+    /// Who pushed the pull request's commit.
+    pub pushed_by: Option<u64>,
     pub plugin: &'a record::Plugin,
     pub release: &'a record::Release,
     /// The last published release.
@@ -206,8 +208,8 @@ impl<'a> Checker<'a> {
 
         let submitter = self.facts.submitter;
         let confirmed = self.policy.publishers.get(&plugin.publisher.id);
-        match (confirmed, submitter) {
-            (None, _) => self.report.block(
+        match confirmed {
+            None => self.report.block(
                 CHECK,
                 format!(
                     "no maintainer has confirmed the publisher {} in {}",
@@ -215,13 +217,23 @@ impl<'a> Checker<'a> {
                     super::POLICY_FILE
                 ),
             ),
-            (Some(p), who) if p.account != who && !p.submitters.contains(&who) => {
-                self.report.block(
-                    CHECK,
-                    format!("GitHub account {who} may not submit for this publisher"),
-                );
+            Some(publisher) => {
+                if !publisher.has(submitter) {
+                    self.report.block(
+                        CHECK,
+                        format!("GitHub account {submitter} may not submit for this publisher"),
+                    );
+                }
+                if let Some(who) = self.pushed_by.filter(|who| !publisher.has(*who)) {
+                    self.report.block(
+                        CHECK,
+                        format!(
+                            "GitHub account {who} pushed the latest commit and may not submit \
+                             for this publisher"
+                        ),
+                    );
+                }
             }
-            _ => {}
         }
         // The registry's own checks tie the badge to com.deckly.* IDs.
         if plugin.badge == Badge::Deckly && confirmed.is_some_and(|p| !p.deckly) {

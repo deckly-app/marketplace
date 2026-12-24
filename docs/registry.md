@@ -3,6 +3,7 @@
 ```text
 plugins/<plugin id>/plugin.json              who owns the ID
 plugins/<plugin id>/releases/<version>.json  one candidate and its decision
+plugins/<plugin id>/approvals/<version>.json who approved it, and what exactly
 plugins/<plugin id>/media/<name>.png         approved images
 policy.json                                  whom and what maintainers trust
 ```
@@ -26,8 +27,28 @@ its details document, and:
   `sha256`, `bytes`, `width` and `height`. `redistributable` says that the
   rights holder permits a copy; an approved image needs it.
 
-`review` records a decision. It does not prove who made it: that is the
-registry's branch protection and the approval work in T12.
+**An approval** is written by the approval workflow, never by hand. It has:
+
+- `authorization`: `independent review`, or `owner authorization, no
+  independent review`;
+- `approver`, `approved_at`, and `run`, the workflow run;
+- `pull_request`, `head` (its approved commit) and `registry` (the commit it
+  was checked against);
+- `submitter`, `pushers` (everybody who pushed to the branch), `publisher`
+  and `publisher_account`. Accounts are GitHub's numbers;
+- `builders` that built the packages, and `previous`, the published version
+  it was compared with;
+- `candidate`, and `files`: the submitted files with their SHA-256, which
+  `candidate` is the SHA-256 of;
+- `superseded`: the candidates that the pull request proposed before.
+
+An `approved` release without a valid approval makes the whole registry
+invalid. So does one that differs in any byte from the submitted record, apart
+from `review`; the record names the packages and images by SHA-256. A changed
+text therefore needs a new version. An approval stays when a release is
+withdrawn, by changing `review` to `rejected`. The tool cannot see whether a
+person wrote an approval by hand: only the workflow's key may write to the
+default branch, see [handoff-t12.md](handoff-t12.md).
 
 ## Commands
 
@@ -48,7 +69,14 @@ order that keeps the previous generation readable until the new one is
 complete. See [publishing.md](publishing.md).
 
 `deckly-registry check <registry> <submitted-registry> <report-folder>
---submitter <GitHub account number>` checks one submitted release. See below.
+--submitter <GitHub account number>` checks one submitted release before there
+is a pull request. With `--pull-request <owner/registry> <number>` instead, it
+checks that pull request. See below.
+
+`deckly-registry approve <registry> <submitted-registry> <new-folder>
+--pull-request <owner/registry> <number> --head <commit> --candidate <SHA-256>
+--run <number> --authorization <kind>` checks it again and writes the files
+that approve it to the new folder. Only the approval workflow has a use for it.
 
 All exit with 0, with 1 for problems and with 2 for wrong arguments.
 
@@ -74,6 +102,8 @@ full commit of `deckly-app/plugin-workflows`.
 
 - `builders`: the approved build workflows, each
   `owner/repository/.github/workflows/<file>.yml@<full commit>`.
+- `maintainers`: the accounts that may approve submissions of others, and
+  `owner`: the one account that may also authorize its own.
 - `publishers`: by publisher ID, the confirmed publishers. `account` is the
   number of the GitHub account that owns their repositories, `submitters` are
   other accounts that may submit for them, and `deckly` allows the Deckly
@@ -82,8 +112,8 @@ full commit of `deckly-app/plugin-workflows`.
 
 | Check | Blocks | Only warns |
 | --- | --- | --- |
-| Record | The rules on this page and the listing limits, other changed files, a version that was already decided | New name or license, dropped target, version below the published one |
-| Publisher and ID | Not confirmed, submitter not allowed, changed publisher, repository or badge, namespace of another publisher, repository moved, renamed or not public | New listing, new publisher name, fork, archived |
+| Record | The rules on this page and the listing limits, other changed files, a version that was already decided, an older open pull request for the plugin, earlier candidates that cannot be read | New name or license, dropped target, version below the published one |
+| Publisher and ID | Not confirmed, submitter or the account that pushed the head not allowed, changed publisher, repository or badge, namespace of another publisher, repository moved, renamed or not public | New listing, new publisher name, fork, archived |
 | License | Not an SPDX expression, not on the OSI or FSF lists, no license file in the source | GitHub takes the file for another license or does not know it |
 | Release | No tag `v<version>`, a tag on another commit, draft or pre-release | Not an immutable release |
 | Package | Another address, size or SHA-256 | |
@@ -107,6 +137,51 @@ that reads the submission cannot write on GitHub, and the job that can sees
 only the report. It has not run on GitHub yet, and works only once the
 registry is at the top of this repository.
 
+## Replacing a submission
+
+A pull request is a submission, and a plugin has one active one: the oldest
+open pull request that changes the plugin's folder. Others are refused, and
+the report names the active one. Pull requests by accounts that may not submit
+for the plugin do not count, so a stranger cannot block a publisher.
+
+To replace a candidate, push to the same pull request: remove the old release
+record and add the new one. The publisher's account and the listed submitters
+may do that. Who pushed comes from GitHub's activity log of the branch, not
+from the commits, whose authors can be made up. When the log does not name the
+account behind the head, or has 100 or more pushes, the check stops.
+
+The report compares with the last published release, never with an earlier
+candidate, and lists the candidates that were replaced, also after a forced
+push. When the last one is approved, the replaced versions are kept as
+`superseded` records. One that the registry could not hold, or with the same
+version as the approved one, is only listed in the approval.
+
+## Approving a submission
+
+1. Run "Check a submission". Read the report and the source.
+2. Run "Approve a submission" with the pull request's number, and the head and
+   candidate from the report. Whoever starts it is the approver.
+
+It trusts no earlier report or comment. It checks everything again and
+refuses when the head, the candidate or the registry changed, also while it
+runs, and when a check has a blocker or did not finish. It cannot be run
+again; start a new one. There is no way to override it.
+
+| Approver | Candidate of others | Own candidate |
+| --- | --- | --- |
+| Maintainer | `independent review` | Refused |
+| Owner | `independent review` | Only `owner authorization, no independent review` |
+| Anybody else | Refused | Refused |
+
+A candidate is somebody's own when they opened the pull request, ever pushed
+to its branch, or have the publisher's account. The owner's authorization is
+another choice in the form with another protected environment. It skips no
+check, and the record says that there was no independent review.
+
+The result is one commit on the default branch with the approved files. The
+pull request's head is its second parent, so GitHub shows it as merged. **Do
+not use GitHub's merge button**: the merged release would stay `pending`.
+
 ## Identity
 
 - An ID belongs to one plugin, also when only the case differs. Action IDs
@@ -122,7 +197,7 @@ registry is at the top of this repository.
 With `--previous`, what the published catalog lists must still be recorded
 with the same publisher ID, repository, packages, targets, source and
 protocol. An approval can be withdrawn by changing `review`, but the record
-stays. Name, texts, images, actions and the Deckly range may be corrected.
+stays.
 Always pass it once a catalog is published. It sees one generation back: a
 release withdrawn before that is protected by the review of this repository's
 history only.

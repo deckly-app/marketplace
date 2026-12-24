@@ -4,21 +4,27 @@
 //! approved builders come from there. `submitted` is a checkout of the
 //! proposal and is only read. No submitted code is built or started.
 
+mod approve;
 mod archive;
 mod checks;
 mod dependencies;
 mod diff;
 mod github;
 mod outside;
+mod pull;
 mod report;
 
+pub use approve::{Approved, Request, WORKFLOW, approve, write_approved};
+pub use diff::Change;
 pub use outside::{BYTES, Failure, JSON, Live, Outside, RAW};
 pub use report::{Check, Finding, MARKER, Report, Status};
 
+use crate::approval::Superseded;
 use crate::read;
 use crate::record::{self, Review};
 use checks::Checker;
-use report::Facts;
+use pull::Pull;
+use report::{Facts, Proposal};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -34,6 +40,21 @@ struct Policy {
     builders: Vec<String>,
     /// Confirmed publishers by publisher ID.
     publishers: BTreeMap<String, Publisher>,
+    /// The GitHub accounts that may approve a submission of others.
+    maintainers: Vec<u64>,
+    /// The one account that may also authorize its own submissions.
+    owner: u64,
+}
+
+impl Policy {
+    /// Whether `account` may submit for the confirmed `publisher`, or for
+    /// any of them when it is not known.
+    fn may_submit(&self, publisher: Option<&str>, account: u64) -> bool {
+        self.publishers
+            .iter()
+            .filter(|(id, _)| publisher.is_none_or(|p| p == *id))
+            .any(|(_, p)| p.has(account))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,32 +72,112 @@ struct Publisher {
     deckly: bool,
 }
 
-/// Checks the one release that `submitted` proposes. `submitter` is the
-/// number of the GitHub account that proposes it. An error means that the
-/// trusted registry itself is not usable.
-pub fn check(
-    registry: &Path,
-    submitted: &Path,
-    submitter: u64,
-    outside: &dyn Outside,
-) -> Result<Report, String> {
+impl Publisher {
+    fn has(&self, account: u64) -> bool {
+        self.account == account || self.submitters.contains(&account)
+    }
+}
+
+/// Reads the policy of a valid registry.
+fn policy(registry: &Path) -> Result<Policy, String> {
     crate::load(registry).map_err(|p| format!("the registry is not valid: {}", p.join("; ")))?;
     let policy: Policy = read::json(&registry.join(POLICY_FILE))
         .map_err(|e| format!("the registry's {POLICY_FILE}: {e}"))?;
     if policy.builders.is_empty() {
         return Err(format!("the registry's {POLICY_FILE} approves no builder"));
     }
+    if policy.owner == 0 {
+        return Err(format!("the registry's {POLICY_FILE} names no owner"));
+    }
+    Ok(policy)
+}
 
+/// Checks the one release that `submitted` proposes. `submitter` is the
+/// number of the GitHub account that proposes it. An error means that the
+/// trusted registry itself is not usable.
+///
+/// This is the check without a pull request, before one is opened: it does
+/// not know who pushed, earlier candidates or other submissions.
+pub fn check(
+    registry: &Path,
+    submitted: &Path,
+    submitter: u64,
+    outside: &dyn Outside,
+) -> Result<Report, String> {
+    examine(registry, submitted, submitter, None, outside).map(|e| e.report)
+}
+
+/// Checks the release that a pull request of the registry `repository`
+/// (`owner/name`) proposes. `registry` is a checkout of the newest commit of
+/// its default branch, `submitted` one of what merging the pull request
+/// gives. An error also means that GitHub does not say what the pull request
+/// is right now.
+pub fn check_pull(
+    registry: &Path,
+    submitted: &Path,
+    repository: &str,
+    number: u64,
+    outside: &dyn Outside,
+) -> Result<Report, String> {
+    let pull = Pull::read(outside, repository, number)?;
+    pull.is_checked_out(registry, submitted)?;
+    examine(registry, submitted, pull.submitter, Some(&pull), outside).map(|e| e.report)
+}
+
+/// A finished check, and what an approval needs of it.
+struct Examined {
+    report: Report,
+    changes: Vec<Change>,
+    superseded: Vec<(Superseded, Vec<u8>)>,
+}
+
+fn examine(
+    registry: &Path,
+    submitted: &Path,
+    submitter: u64,
+    pull: Option<&Pull>,
+    outside: &dyn Outside,
+) -> Result<Examined, String> {
+    let policy = policy(registry)?;
+    let mut found = Examined {
+        report: Report::new(deckly_catalog::sha256(b"")),
+        changes: Vec::new(),
+        superseded: Vec::new(),
+    };
+    found.report = report(
+        registry, submitted, submitter, pull, &policy, outside, &mut found,
+    )?;
+    Ok(found)
+}
+
+/// Also fills in the changes and the superseded candidates of `found`.
+fn report(
+    registry: &Path,
+    submitted: &Path,
+    submitter: u64,
+    pull: Option<&Pull>,
+    policy: &Policy,
+    outside: &dyn Outside,
+    found: &mut Examined,
+) -> Result<Report, String> {
+    let proposal = pull.map(|pull| Proposal {
+        pull_request: pull.number,
+        head: pull.head.clone(),
+        pushed_by: pull.pushed_by,
+        superseded: Vec::new(),
+    });
     let changes = match read::folder(submitted).and_then(|()| diff::changes(registry, submitted)) {
         Ok(changes) => changes,
         Err(e) => {
             let mut report = Report::new(deckly_catalog::sha256(b""));
+            report.proposal = proposal;
             report.block(Check::Record, format!("the submission: {e}"));
             return Ok(report.close());
         }
     };
-    let digest = serde_json::to_vec(&changes).map_err(|e| e.to_string())?;
-    let mut report = Report::new(deckly_catalog::sha256(&digest));
+    let mut report = Report::new(crate::approval::candidate(&changes)?);
+    report.proposal = proposal;
+    found.changes.clone_from(&changes);
 
     let candidates: Vec<_> = changes.iter().filter_map(|c| candidate(&c.path)).collect();
     let &[(id, version)] = candidates.as_slice() else {
@@ -137,6 +238,29 @@ pub fn check(
     report.version = Some(release.version.to_string());
 
     let (known, published) = published(&old)?;
+    if let Some(pull) = pull {
+        let publisher = known.as_ref().map(|k| k.publisher.id.as_str());
+        match pull.older(outside, policy, id, publisher) {
+            Ok(None) => {}
+            Ok(Some(older)) => report.block(
+                Check::Record,
+                format!(
+                    "pull request {older} is the plugin's active submission: replace the \
+                     candidate there, or close it"
+                ),
+            ),
+            Err(e) => report.block(Check::Record, e),
+        }
+        match pull.superseded(outside, id) {
+            Ok(superseded) => {
+                if let Some(proposal) = &mut report.proposal {
+                    proposal.superseded = superseded.iter().map(|(s, _)| s.clone()).collect();
+                }
+                found.superseded = superseded;
+            }
+            Err(e) => report.block(Check::Record, e),
+        }
+    }
     let mut checker = Checker {
         report,
         facts: Facts {
@@ -144,7 +268,8 @@ pub fn check(
             ..Facts::default()
         },
         outside,
-        policy: &policy,
+        policy,
+        pushed_by: pull.map(|p| p.pushed_by),
         plugin: &plugin,
         release: &release,
         // The newest one: it is what users have now.

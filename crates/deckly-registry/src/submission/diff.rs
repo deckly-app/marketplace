@@ -2,7 +2,7 @@
 
 use crate::read;
 use deckly_catalog::limits::MAX_BANNER_BYTES;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -13,9 +13,10 @@ use std::path::Path;
 const MAX_ENTRIES: usize = 500_000;
 const MAX_DEPTH: usize = 32;
 /// More than one release with its images can need.
-const MAX_CHANGES: usize = 200;
+pub const MAX_CHANGES: usize = 200;
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Change {
     pub path: String,
     /// The new content; none when the file is gone or is not a file.

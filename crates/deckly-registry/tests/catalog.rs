@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use std::fs;
+use std::path::Path;
 
 const WAYLAND: &str =
     "--target x86_64-unknown-linux-gnu --session wayland --deckly 0.0.6 --protocol 1";
@@ -54,4 +55,17 @@ fn identical_approved_inputs_give_identical_files() {
     assert!(first.contains_key(
         "media/a32f58b2ff6399fa6317e865335545776d8e34823f1b608c83436ee413ec0f19.png"
     ));
+}
+
+/// The approvals in the fixtures are made up. With UPDATE_FIXTURES=1 this
+/// writes them for the records as they are.
+#[test]
+fn the_fixtures_have_approvals_for_their_approved_releases() {
+    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/registry/plugins");
+    if std::env::var_os("UPDATE_FIXTURES").is_some() {
+        for file in tree(&plugins).keys().filter(|f| f.contains("/releases/")) {
+            approve_by_hand(&plugins.join(file));
+        }
+    }
+    Registry::fixture().validate().success();
 }

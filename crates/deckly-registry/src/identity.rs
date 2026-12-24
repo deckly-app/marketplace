@@ -31,7 +31,12 @@ fn is_name(text: &str) -> bool {
 
 fn is_repository(url: &str) -> bool {
     url.strip_prefix("https://github.com/")
-        .and_then(|path| path.split_once('/'))
+        .is_some_and(is_repository_name)
+}
+
+/// Whether `name` is `<owner>/<name>` on GitHub.
+pub fn is_repository_name(name: &str) -> bool {
+    name.split_once('/')
         .is_some_and(|(owner, name)| is_name(owner) && is_name(name) && !name.ends_with(".git"))
 }
 
