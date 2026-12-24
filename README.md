@@ -17,6 +17,7 @@ tests: the plugins, publishers and packages in it do not exist.
 | `docs/signed-snapshots.md` | How a client knows that a catalog is authentic and current. |
 | `docs/handoff-t02.md` | What T08, T11 and T14 can build on. |
 | `docs/handoff-t08.md` | What T09, T10, T13, T17 to T20 and T29 can build on. |
+| `docs/signer-recovery.md` | What to do when the signer is lost, stolen or expired, and how to rehearse it. |
 
 ## Try it
 

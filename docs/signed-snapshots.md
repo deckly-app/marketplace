@@ -134,7 +134,9 @@ authorized, until the first of these:
 - **Programs that can change the user's files.** They can put an older copy
   of both files back, or change the version numbers.
 - **A host that withholds news.** It can repeat the last publication until
-  that expires, and a client cannot tell.
+  that expires, and a client cannot tell. With a stolen signer's key it can
+  also hide the signer's replacement, until the root or targets document
+  expires. See [signer-recovery.md](signer-recovery.md).
 - **A wrong clock.** The clock is compared with the last successful check. If
   it is set back to a time after that, a refresh does not notice.
 - **A power failure on Windows.** File contents are flushed before a rename,
