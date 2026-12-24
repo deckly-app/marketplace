@@ -227,10 +227,10 @@ fn uploads_follow_the_contract_order_and_end_with_the_timestamp() {
         p if p.starts_with("media/") => 0,
         p if p.starts_with("details/") => 1,
         p if p.ends_with(".catalog.json") && !p.starts_with("trust/") => 2,
-        p if p.ends_with(".root.json") => 3,
-        p if p.ends_with(".targets.json") => 4,
-        p if p.ends_with(".catalog-publisher.json") => 5,
-        p if p.ends_with(".snapshot.json") => 6,
+        p if p.ends_with(".targets.json") => 3,
+        p if p.ends_with(".catalog-publisher.json") => 4,
+        p if p.ends_with(".snapshot.json") => 5,
+        p if p.ends_with(".root.json") => 6,
         "trust/timestamp.json" => 7,
         other => panic!("unexpected upload {other}"),
     };
@@ -605,4 +605,52 @@ fn a_role_is_never_dropped() {
     let signed = setup.sign(2, &second);
     setup.refused(&second, &signed, "revocations");
     still_first(&setup, &server, &reader);
+}
+
+/// When the new root replaces the timestamp key, the old timestamp stops
+/// verifying. Roots go up directly before the timestamp, so that is the
+/// only step after which nothing can be read.
+#[test]
+fn a_key_change_leaves_one_gap_between_root_and_timestamp() {
+    let (mut setup, _, second, server, reader) = started();
+    setup.authority.publisher = deckly_trust::testing::TestKey::new().unwrap();
+    setup.authority.issue_root().unwrap();
+    let signed = setup.sign(2, &second);
+    let published = tree(&setup.site);
+    let paths: Vec<_> = setup
+        .prepare(&second, &signed)
+        .unwrap()
+        .uploads()
+        .iter()
+        .map(|u| u.path.clone())
+        .collect();
+    let root = paths.iter().position(|p| p == "trust/2.root.json").unwrap();
+    assert_eq!(paths[root + 1], "trust/timestamp.json", "{paths:?}");
+
+    let mut gaps = Vec::new();
+    for done in 0..paths.len() {
+        fs::remove_dir_all(&setup.site).unwrap();
+        copy_tree(&published, &setup.site);
+        setup
+            .prepare(&second, &signed)
+            .unwrap()
+            .stop_after(done)
+            .unwrap();
+        let seen = reader.copy();
+        match seen.read(&server) {
+            Ok(read) => assert_eq!(read.generation, 1, "after {done}"),
+            Err(e) => {
+                assert!(e.contains("timestamp"), "{e}");
+                // A client that had a catalog keeps it.
+                let store = Store::new(seen.dir.path(), TrustRoot::test(&seen.root).unwrap());
+                assert_eq!(store.cached().unwrap().unwrap().generation(), 1);
+                gaps.push(done);
+            }
+        }
+        let new = Reader::new(&setup.authority).read(&server);
+        assert_eq!(new.is_err(), gaps.last() == Some(&done), "after {done}");
+    }
+    assert_eq!(gaps, [root + 1]);
+    setup.publish(&second, &signed);
+    assert_eq!(reader.read(&server).unwrap().generation, 2);
 }

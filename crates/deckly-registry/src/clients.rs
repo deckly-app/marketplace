@@ -30,6 +30,7 @@ pub fn check(site: &Path, uploads: &Files, published: bool, catalog: &[u8]) -> R
     let planned = Host {
         site: Arc::new(site.to_path_buf()),
         uploads: Arc::new(uploads.clone()),
+        roots: None,
     };
     let first = planned
         .read(&format!("{TRUST}1.root.json"))?
@@ -39,19 +40,7 @@ pub fn check(site: &Path, uploads: &Files, published: bool, catalog: &[u8]) -> R
         .map_err(|e| e.to_string())?
         .block_on(async {
             if published {
-                let host = Host {
-                    uploads: Arc::default(),
-                    ..planned.clone()
-                };
-                let known = folder()?;
-                // Its dates do not matter: what counts is what clients saw.
-                let now = load(&first, host.clone(), known.path(), Unsafe)
-                    .await
-                    .map_err(|e| format!("the host's current publication does not verify: {e}"))?;
-                let version = now.root().signed.version;
-                let newest = host
-                    .read(&format!("{TRUST}{version}.root.json"))?
-                    .ok_or("the host's newest root is missing")?;
+                let (known, newest) = current(&planned, &first).await?;
                 let next = load(&newest, planned.clone(), known.path(), Safe)
                     .await
                     .map_err(|e| format!("clients that read the host now would refuse it: {e}"))?;
@@ -70,6 +59,47 @@ pub fn check(site: &Path, uploads: &Files, published: bool, catalog: &[u8]) -> R
 }
 
 use ExpirationEnforcement::{Safe, Unsafe};
+
+/// What a client that read the host's current publication knows, and the
+/// newest root that it trusts. A run that stopped may have left newer roots,
+/// which that publication does not verify with: they are left out, newest
+/// first, until it does.
+async fn current(planned: &Host, first: &[u8]) -> Result<(TempDir, Vec<u8>), String> {
+    let host = Host {
+        uploads: Arc::default(),
+        ..planned.clone()
+    };
+    let mut roots = 1;
+    while roots <= MAX_ROOT_UPDATES
+        && host
+            .read(&format!("{TRUST}{}.root.json", roots + 1))?
+            .is_some()
+    {
+        roots += 1;
+    }
+    let mut first_error = None;
+    for roots in (1..=roots).rev() {
+        let host = Host {
+            roots: Some(roots),
+            ..host.clone()
+        };
+        let known = folder()?;
+        // Its dates do not matter: what counts is what clients saw.
+        match load(first, host.clone(), known.path(), Unsafe).await {
+            Ok(_) => {
+                let newest = host
+                    .read(&format!("{TRUST}{roots}.root.json"))?
+                    .ok_or("the host's newest root is missing")?;
+                return Ok((known, newest));
+            }
+            Err(e) => drop(first_error.get_or_insert(e)),
+        }
+    }
+    let error = first_error.unwrap_or_default();
+    Err(format!(
+        "the host's current publication does not verify: {error}"
+    ))
+}
 
 async fn load(
     root: &[u8],
@@ -160,10 +190,19 @@ fn folder() -> Result<TempDir, String> {
 struct Host {
     site: Arc<PathBuf>,
     uploads: Arc<Files>,
+    /// Roots after this number are not there.
+    roots: Option<u64>,
 }
 
 impl Host {
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let root = path
+            .strip_prefix(TRUST)
+            .and_then(|name| name.strip_suffix(".root.json"))
+            .and_then(|n| n.parse::<u64>().ok());
+        if root.zip(self.roots).is_some_and(|(n, max)| n > max) {
+            return Ok(None);
+        }
         if let Some(bytes) = self.uploads.get(path) {
             return Ok(Some(bytes.clone()));
         }

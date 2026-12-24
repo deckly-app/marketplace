@@ -761,8 +761,10 @@ fn generation_of(path: &str) -> Option<u64> {
     }
 }
 
-/// Where a file goes in the upload order: what the timestamp leads to
-/// comes before it, and everything a document lists before the document.
+/// Where a file goes in the upload order: everything a document lists
+/// before the document, and the timestamp last. A new root takes effect as
+/// soon as it is there, and may no longer trust the keys of the timestamp
+/// that is there, so roots come directly before the timestamp.
 fn order(path: &str) -> (u8, u64, String) {
     let rank = |rank| (rank, 0, path.to_string());
     match kind(path) {
@@ -770,10 +772,10 @@ fn order(path: &str) -> (u8, u64, String) {
         _ if path.starts_with("details/") => rank(1),
         Some(Kind::Catalog) => rank(2),
         Some(Kind::Document(n, role)) => match role.as_str() {
-            "root" => (3, n, String::new()),
-            "targets" => (4, n, String::new()),
-            "snapshot" => (6, n, String::new()),
-            _ => (5, n, role),
+            "targets" => (3, n, String::new()),
+            "snapshot" => (5, n, String::new()),
+            "root" => (6, n, String::new()),
+            _ => (4, n, role),
         },
         Some(Kind::Timestamp) => rank(7),
         None => rank(8),
