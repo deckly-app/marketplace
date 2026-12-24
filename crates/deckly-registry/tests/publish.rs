@@ -654,3 +654,32 @@ fn a_key_change_leaves_one_gap_between_root_and_timestamp() {
     setup.publish(&second, &signed);
     assert_eq!(reader.read(&server).unwrap().generation, 2);
 }
+
+#[test]
+fn only_one_publication_runs_at_a_time() {
+    let (setup, _, second, _server, _reader) = started();
+    let running = setup.prepare(&second, &setup.sign(2, &second)).unwrap();
+    let problems = setup.prepare(&second, &setup.sign(3, &second)).unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.contains("another publication")),
+        "{problems:?}"
+    );
+    running.finish().unwrap();
+    setup.publish(&second, &setup.sign(3, &second));
+}
+
+/// Another tool replaced the timestamp after the checks: an older one is
+/// never put back.
+#[test]
+fn a_timestamp_replaced_meanwhile_is_kept() {
+    let (setup, _, second, _server, _reader) = started();
+    let slow = setup.prepare(&second, &setup.sign(2, &second)).unwrap();
+    let newer = setup.sign(3, &second);
+    write_tree(&setup.site, &newer);
+    let error = slow.finish().unwrap_err();
+    assert!(error.contains("trust/timestamp.json"), "{error}");
+    assert_eq!(
+        fs::read(setup.site.join("trust/timestamp.json")).unwrap(),
+        newer["trust/timestamp.json"]
+    );
+}

@@ -50,6 +50,10 @@ impl std::fmt::Debug for Upload {
 pub struct Publication {
     site: PathBuf,
     uploads: Vec<Upload>,
+    /// The host's timestamp when it was checked.
+    timestamp: Option<Vec<u8>>,
+    /// Keeps other publications to this host out until this one ends.
+    _lock: File,
 }
 
 impl Publication {
@@ -58,6 +62,7 @@ impl Publication {
     /// in `site` has published. `signed` has the files by their paths:
     /// `<sha256>.catalog.json` and `trust/…`. Nothing is written.
     pub fn prepare(generated: &Path, signed: &Files, site: &Path) -> Result<Self, Vec<String>> {
+        let lock = lock(site).map_err(|e| vec![e])?;
         let (catalog, assets) = generated_files(generated)?;
         let documents = Documents::check(signed, &catalog)?;
         let published = Published::read(site).map_err(|e| vec![e])?;
@@ -117,6 +122,8 @@ impl Publication {
         Ok(Self {
             site: site.to_path_buf(),
             uploads,
+            timestamp: published.timestamp.map(|t| t.bytes),
+            _lock: lock,
         })
     }
 
@@ -134,14 +141,15 @@ impl Publication {
     /// Uploads the first `steps` files and stops, as a run that is cut off.
     pub fn stop_after(self, steps: usize) -> Result<(), String> {
         let uploads = self.uploads.get(..steps).ok_or("not that many uploads")?;
-        uploads.iter().try_for_each(|u| upload(&self.site, u))
+        let seen = self.timestamp.as_deref();
+        uploads.iter().try_for_each(|u| upload(&self.site, u, seen))
     }
 }
 
 /// Puts one file on the host: written next to its place and renamed, so a
 /// reader sees the whole file or the one before. Only the timestamp is ever
 /// replaced; other files may only be written again with the same bytes.
-fn upload(site: &Path, upload: &Upload) -> Result<(), String> {
+fn upload(site: &Path, upload: &Upload, seen: Option<&[u8]>) -> Result<(), String> {
     let path = &upload.path;
     let fail = |e: std::io::Error| format!("{path}: {e}");
     let target = local(site, path).ok_or_else(|| format!("{path}: not a plain relative path"))?;
@@ -162,6 +170,16 @@ fn upload(site: &Path, upload: &Upload) -> Result<(), String> {
         }
         return Ok(());
     }
+    if path == TIMESTAMP {
+        // Something else may have published since the checks.
+        let now = host_file(&target, MAX_DOCUMENT_BYTES)
+            .map_err(|e| format!("{path} on the host: {e}"))?;
+        if now.as_deref() != seen && now.as_ref() != Some(&upload.bytes) {
+            return Err(format!(
+                "{path} changed on the host since the checks; it was not replaced"
+            ));
+        }
+    }
     let mut partial = std::ffi::OsString::from(".");
     partial.push(name);
     partial.push(format!(".{}.partial", std::process::id()));
@@ -176,6 +194,33 @@ fn upload(site: &Path, upload: &Upload) -> Result<(), String> {
         let _ = fs::remove_file(&partial);
     }
     written.map_err(fail)
+}
+
+/// Keeps other publications to `site` out while the returned file is open.
+/// The lock file is next to the site, so that it is not published.
+fn lock(site: &Path) -> Result<File, String> {
+    let name = site
+        .file_name()
+        .ok_or_else(|| format!("{} has no name", site.display()))?;
+    let mut lock = std::ffi::OsString::from(".");
+    lock.push(name);
+    lock.push(".publish.lock");
+    let path = site.with_file_name(lock);
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(fail)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(format!(
+            "another publication to {} is running",
+            site.display()
+        )),
+        Err(fs::TryLockError::Error(e)) => Err(fail(e)),
+    }
 }
 
 /// The signed files of a publication from a folder, by their relative paths.
