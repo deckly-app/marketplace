@@ -158,7 +158,17 @@ fn upload(site: &Path, upload: &Upload, seen: Option<&[u8]>) -> Result<(), Strin
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
         return Err(format!("{path}: not a plain relative path"));
     };
-    fs::create_dir_all(dir).map_err(fail)?;
+    // Never through a link: it could lead out of the site.
+    let folder = |dir: &Path, create: fn(&Path) -> std::io::Result<()>| {
+        if metadata(dir)?.is_none() {
+            create(dir).map_err(|e| e.to_string())?;
+        }
+        read::folder(dir)
+    };
+    folder(site, |dir| fs::create_dir_all(dir)).map_err(|e| format!("{}: {e}", site.display()))?;
+    if dir != site {
+        folder(dir, |dir| fs::create_dir(dir)).map_err(|e| format!("{path}: {e}"))?;
+    }
     let old = (path != TIMESTAMP)
         .then(|| host_file(&target, upload.bytes.len() as u64))
         .transpose()
@@ -688,6 +698,13 @@ impl Published {
             return Ok(published);
         }
         read::folder(site).map_err(|e| format!("{}: {e}", site.display()))?;
+        // Never through a link: it could lead out of the site.
+        for name in ["trust", "details", "media"] {
+            let dir = site.join(name);
+            if metadata(&dir)?.is_some() {
+                read::folder(&dir).map_err(|e| format!("{name} on the host: {e}"))?;
+            }
+        }
         let fail = |e: String| format!("the host's current publication cannot be read: {e}");
         let Some(bytes) = published
             .file(TIMESTAMP, MAX_DOCUMENT_BYTES)

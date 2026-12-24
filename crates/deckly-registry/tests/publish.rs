@@ -705,3 +705,34 @@ fn a_host_that_cannot_be_read_is_not_taken_as_empty() {
         "{problems:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_folders_on_the_host_are_refused() {
+    for dir in ["media", "details", "trust"] {
+        let setup = Setup::new();
+        let generated = setup.generate("generated");
+        let outside = setup.registry.out("outside");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, setup.site.join(dir)).unwrap();
+        setup.refused(&generated, &setup.sign(1, &generated), dir);
+        assert!(tree(&outside).is_empty(), "{dir}");
+    }
+}
+
+/// A link that appears after the checks is refused all the same.
+#[cfg(unix)]
+#[test]
+fn a_folder_linked_after_the_checks_is_not_written_through() {
+    let setup = Setup::new();
+    let generated = setup.generate("generated");
+    let publication = setup
+        .prepare(&generated, &setup.sign(1, &generated))
+        .unwrap();
+    let outside = setup.registry.out("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, setup.site.join("media")).unwrap();
+    let error = publication.finish().unwrap_err();
+    assert!(error.contains("media/"), "{error}");
+    assert!(tree(&outside).is_empty());
+}
