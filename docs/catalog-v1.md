@@ -13,13 +13,15 @@ that address, so its host can change.
 | Path | Content | Loaded |
 | --- | --- | --- |
 | `catalog.json` | The index | Once per refresh |
+| `revocations.json` | The releases that must not run | Once per refresh |
 | `details/<sha256>.json` | One release's longer texts and image references | When it is shown |
 | `media/<sha256>.png` | One approved image | When it is shown |
 
 A file's name is the SHA-256 of its bytes. The index gives the hash and size
 of each details document and icon; a details document gives those of its
 screenshots and banner. A client checks both before it uses a file, so
-trusting the bytes of `catalog.json` is enough to trust all the others.
+trusting the bytes of `catalog.json` is enough to trust its details and images.
+`revocations.json` is signed on its own.
 
 Search, selection and update checks use the index only. A client must not
 send queries or installed plugin IDs anywhere.
@@ -82,6 +84,55 @@ The details document has `id`, `version`, `description`, `changelog`,
 and optionally `banner`. Its `id` and `version` must be those of the release
 that refers to it.
 
+## Listings that are not on offer
+
+```json
+{
+  "format": 1,
+  "listings": [{ "id": "...", "deprecated": {
+    "since": "2026-02-01T10:00:00Z", "reason": "One line.", "replacement": "com.example.dice"
+  } }],
+  "unlisted": [{ "since": "...", "reason": "...", "listing": { } }],
+  "suspended": [{ "since": "...", "reason": "...", "listing": { } }]
+}
+```
+
+All of these fields are optional and left out when empty. A `listing` in
+`unlisted` or `suspended` has the form of one in `listings`, and a plugin is in
+only one of the three lists.
+
+- `deprecated`: show the reason, and `replacement` if the catalog has it.
+  Installing and updating go on.
+- `unlisted`: do not show it and do not install it. Update the copies that the
+  user has.
+- `suspended`: show it with the reason. Neither install nor update it. Copies
+  that the user has keep working.
+
+A reader that does not know these fields finds neither an unlisted nor a
+suspended plugin in `listings`, and so offers neither. That is why they are
+not marks on a listing, and why the format is still 1.
+
+## Revocations
+
+```json
+{
+  "format": 1,
+  "revocations": [{
+    "id": "com.example.sky",
+    "version": "0.0.2",
+    "packages": ["<SHA-256 of a package file>"],
+    "reason": "One line.",
+    "since": "2026-02-01T10:00:00Z"
+  }]
+}
+```
+
+This file has its own `format`. The SHA-256 of the package decides, not the ID
+or version: compare it with the one an installed copy came from. A copy whose
+package is listed must not run, start again, or be installed or restored.
+Everything else goes on, also other releases of that plugin. The list only
+grows, up to 10,000 releases. A revoked release is not in the catalog.
+
 ## Choosing a release
 
 A release works on a computer when all of these hold:
@@ -117,4 +168,4 @@ order is by name and ID.
 
 A generation number, a date, an expiry and signatures. They would make the
 same input give different bytes, and belong to the documents
-[around the index](signed-snapshots.md). Suspension and revocation are not here either (T13).
+[around the index](signed-snapshots.md).

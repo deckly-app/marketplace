@@ -72,7 +72,7 @@ temporary storage.
   has expired stops the catalog too. A snapshot has at most 16 documents of
   64 KiB each. To refresh revocations independently, give them their own
   snapshot and timestamp.
-- An `Authorization` does not know about revocations. Check those separately.
+- Since T13 a refusal names a revocation, see [handoff-t13.md](handoff-t13.md).
 
 ## T17, T18 and T20: Deckly
 

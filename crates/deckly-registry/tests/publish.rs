@@ -834,6 +834,17 @@ fn client_cases() -> Vec<(&'static str, bool, bool, Change)> {
                 a.issue_root().unwrap();
             },
         ),
+        ("nobody signs revocations", true, false, |a, _| {
+            a.revocation_paths.clear();
+        }),
+        (
+            "a signer of revocations and catalogs",
+            true,
+            false,
+            |a, _| {
+                a.revocation_paths.push("catalog.json".into());
+            },
+        ),
         ("roots for no environment", true, false, |a, _| {
             *a = Authority::for_environment("").unwrap();
         }),

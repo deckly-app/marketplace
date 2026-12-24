@@ -4,6 +4,7 @@
 plugins/<plugin id>/plugin.json              who owns the ID
 plugins/<plugin id>/releases/<version>.json  one candidate and its decision
 plugins/<plugin id>/approvals/<version>.json who approved it, and what exactly
+plugins/<plugin id>/states/<n>.json          what was decided later
 plugins/<plugin id>/media/<name>.png         approved images
 policy.json                                  whom and what maintainers trust
 ```
@@ -50,6 +51,45 @@ withdrawn, by changing `review` to `rejected`. The tool cannot see whether a
 person wrote an approval by hand: only the workflow's key may write to the
 default branch, see [handoff-t12.md](handoff-t12.md).
 
+## States
+
+What maintainers decide after an approval is a record of its own:
+
+```json
+{
+  "id": "com.example.sky",
+  "state": "suspended",
+  "change": "set",
+  "account": 11,
+  "at": "2026-02-01T10:00:00Z",
+  "reason": "Under review by the maintainers."
+}
+```
+
+| `state` | Effect | More fields |
+| --- | --- | --- |
+| `unlisted` | Not shown, no new installs. Copies still update | |
+| `deprecated` | Shown with the reason. Installs and updates go on | `replacement`: the ID of another plugin here, optional |
+| `suspended` | Shown with the reason. No installs, updates or new submissions. Copies keep working | |
+| `revoked` | One release leaves the catalog and its copies are blocked, for good | `version`, and `packages`: the SHA-256 of all its packages |
+
+- The files are numbered from 1 without gaps, each later than the one before.
+  Nothing is edited or deleted: to end a state, add a record with `change`
+  set to `lift`. A revocation cannot be lifted.
+- `account` is the GitHub number of the maintainer who decided. The tool
+  cannot check who wrote it; the review of the pull request has to.
+- `reason` is one line, at most 500 characters, and **public**. Users see it.
+- The states are independent. A suspended plugin is shown as suspended, also
+  when it is unlisted.
+- A revocation is only for a release that has an approval, and names exactly
+  its packages. It wins over the approval, whatever `review` says. The same
+  package cannot come back as another version.
+- A submission never adds, changes or removes these files. Maintainers do it
+  in a pull request of its own, which a person reads and merges.
+
+When to use which, and how to handle a private report:
+[reporting.md](reporting.md).
+
 ## Commands
 
 `deckly-registry validate <registry>` reports up to 100 problems with their
@@ -57,8 +97,8 @@ files (up to 1,024 bytes each). A rejected folder is not entered. Invalid
 records can skip dependent checks; fix the reported problems and run again.
 
 `deckly-registry generate <registry> <new-folder> [--previous <catalog.json>]`
-does the same checks, then writes the catalog. The folder is complete or does
-not exist. The same approved input gives the same bytes: the order of
+does the same checks, then writes the catalog and `revocations.json`. The
+folder is complete or does not exist. The same approved input gives the same bytes: the order of
 packages, targets, sessions, tags and categories in a record does not matter,
 and neither do candidates that are not approved. The order of actions and
 screenshots is the author's and is kept.
@@ -112,7 +152,7 @@ full commit of `deckly-app/plugin-workflows`.
 
 | Check | Blocks | Only warns |
 | --- | --- | --- |
-| Record | The rules on this page and the listing limits, other changed files, a version that was already decided, an older open pull request for the plugin, earlier candidates that cannot be read | New name or license, dropped target, version below the published one |
+| Record | The rules on this page and the listing limits, a suspended plugin, other changed files, a version that was already decided, an older open pull request for the plugin, earlier candidates that cannot be read | New name or license, dropped target, version below the published one |
 | Publisher and ID | Not confirmed, submitter or the account that pushed the head not allowed, changed publisher, repository or badge, namespace of another publisher, repository moved, renamed or not public | New listing, new publisher name, fork, archived |
 | License | Not an SPDX expression, not on the OSI or FSF lists, no license file in the source | GitHub takes the file for another license or does not know it |
 | Release | No tag `v<version>`, a tag on another commit, draft or pre-release | Not an immutable release |
@@ -150,8 +190,8 @@ may do that. Who pushed comes from GitHub's activity log of the branch, not
 from the commits, whose authors can be made up. When the log does not name the
 account behind the head, or has 100 or more pushes, the check stops.
 
-The report compares with the last published release, never with an earlier
-candidate, and lists the candidates that were replaced, also after a forced
+The report compares with the last published release that is not revoked, never
+with an earlier candidate, and lists the candidates that were replaced, also after a forced
 push. When the last one is approved, the replaced versions are kept as
 `superseded` records. One that the registry could not hold, or with the same
 version as the approved one, is only listed in the approval.
@@ -198,9 +238,13 @@ With `--previous`, what the published catalog lists must still be recorded
 with the same publisher ID, repository, packages, targets, source and
 protocol. An approval can be withdrawn by changing `review`, but the record
 stays.
+Every state and revocation that is published also needs its record, with the
+same time, reason and replacement; it may have been lifted. For that,
+`revocations.json` has to be next to the given catalog.
 Always pass it once a catalog is published. It sees one generation back: a
-release withdrawn before that is protected by the review of this repository's
-history only.
+release withdrawn, or a state lifted, before that is protected by the review
+of this repository's history only. So is `account`, which is not published.
+Revocations are in every generation, so none can get lost.
 
 Moving a plugin to another publisher or repository is refused. It needs a
 separate transfer review, which does not exist yet.

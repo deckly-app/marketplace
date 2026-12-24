@@ -75,9 +75,9 @@ repository is public.
    refreshes the next time.
 6. Invite the publisher to the private report, unless they are the problem.
    A plugin with a revoked release can submit a repaired one, but a suspended
-   plugin cannot: lift the suspension when the repair is ready. The
-   maintainers' check reads the repaired source, so the details can become
-   guessable then: publish soon after.
+   plugin cannot: lift the suspension when the repair is ready. The repaired
+   source is public, so others can guess the problem from then on. Approve and
+   publish it soon.
 7. Publish the report when users have a repaired version, or when waiting
    protects nobody any more. The reason in a revocation stays as it was.
 

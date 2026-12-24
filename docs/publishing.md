@@ -12,7 +12,8 @@ deckly-registry publish <generated-folder> <signed-folder> <site-folder>
 
 - `<generated-folder>` is the output of `deckly-registry generate`.
 - `<signed-folder>` has what the signer made for that catalog:
-  `<sha256>.catalog.json` and `trust/`, laid out as on the host.
+  `<sha256>.catalog.json`, `<sha256>.revocations.json` and `trust/`, laid out
+  as on the host.
 - `<site-folder>` is what the host serves: the files of every earlier
   publication. It is created if it does not exist, with its parents. Its `trust`, `details`
   and `media` folders must be real folders, not links.
@@ -29,10 +30,12 @@ Nothing is written when any of these fails:
 - Every details document and image that the catalog names is in the
   generated folder, with its recorded size and SHA-256. Each details
   document is within the format's limits. The folder has nothing else.
-- The signed catalog is the generated `catalog.json`, byte for byte.
+- The signed catalog and revocations are the generated `catalog.json` and
+  `revocations.json`, byte for byte. The catalog lists nothing that is revoked.
 - The timestamp lists a snapshot that is there, with its version and hash.
   The snapshot lists documents that are there, with their versions and
-  hashes. The `catalog-publisher` document lists the generated catalog. No
+  hashes. The `catalog-publisher` document lists the generated catalog, and
+  the `revocations` document the generated revocations. No
   other documents are in the signed folder. Roots are numbered from 1 without
   gaps. Each document, roots included, has at most 64 KiB.
 - Each root is a root, has the version of its file name and names the same
@@ -43,13 +46,16 @@ Nothing is written when any of these fails:
   higher, the generation and the snapshot version are not lower, and the
   snapshot lists every role that the host's lists, none with a lower
   version.
+- Every revocation that the host has is still there, unless a new root
+  replaces the timestamp or snapshot key.
 - The host has no root that the signed folder lacks.
 - The host as it would be after the upload verifies the way Deckly verifies
   it, with `tough`: signatures, keys, hashes and versions, then Deckly's own
   rules from [signed-snapshots.md](signed-snapshots.md). Every root is for
   `production` or `test` and asks for consistent snapshots. There are at most
   16 documents besides roots, each listed with its hash. One
-  `catalog-publisher` signs only `catalog.json`. Nothing has expired, the
+  `catalog-publisher` signs only `catalog.json`, and one `revocations` only
+  `revocations.json`. Nothing has expired, the
   issue time is before the first expiry and at most ten minutes ahead, and
   the publication is current for at most 30 days. This runs twice: as a client that read the
   host's current publication, starting from the newest root that this
@@ -60,8 +66,8 @@ Nothing is written when any of these fails:
   other error stops the publication.
 
 The second last check trusts the host's own first root, not a pinned one: it
-finds mistakes, not a host that was taken over. Unsigned `catalog.json` is
-never published; nothing could check it. `deckly-registry` uses `tough`
+finds mistakes, not a host that was taken over. Unsigned `catalog.json` and
+`revocations.json` are never published; nothing could check it. `deckly-registry` uses `tough`
 directly for this, and so needs a C compiler to build, as `deckly-trust`
 does. It does not depend on `deckly-trust`.
 
@@ -71,9 +77,9 @@ does. It does not depend on `deckly-trust`.
 | --- | --- |
 | 1 | `media/<sha256>.png` |
 | 2 | `details/<sha256>.json` |
-| 3 | `<sha256>.catalog.json` |
+| 3 | `<sha256>.catalog.json`, `<sha256>.revocations.json` |
 | 4 | `trust/<version>.targets.json` |
-| 5 | `trust/<generation>.catalog-publisher.json`, and other roles |
+| 5 | `trust/<generation>.catalog-publisher.json`, `trust/<version>.revocations.json` and other roles |
 | 6 | `trust/<version>.snapshot.json` |
 | 7 | `trust/<n>.root.json`, from the lowest new one |
 | 8 | `trust/timestamp.json` |
