@@ -49,7 +49,10 @@ pub fn is_release_file(url: &str, repository: &str, version: &Version) -> bool {
 }
 
 /// How the registry's `records` contradict what is already `published`.
-pub fn changes(published: &[Listing], records: &[Listing]) -> Vec<String> {
+pub fn changes<'a>(
+    published: impl Iterator<Item = &'a Listing>,
+    records: &[Listing],
+) -> Vec<String> {
     let mut problems = Vec::new();
     for old in published {
         if problems.len() >= crate::MAX_PROBLEMS {

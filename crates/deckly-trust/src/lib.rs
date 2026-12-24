@@ -14,7 +14,7 @@ mod verify;
 pub use fresh::{Authorization, Fresh};
 pub use root::TrustRoot;
 
-use deckly_catalog::{CATALOG_FILE, Catalog};
+use deckly_catalog::{Catalog, Revocations};
 use fresh::Started;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -27,6 +27,8 @@ use trust::Trust;
 
 /// The role that the offline keys allow to sign the catalog, and only that.
 const CATALOG_ROLE: &str = "catalog-publisher";
+/// The role that they allow to sign the revocations, and only those.
+const REVOCATIONS_ROLE: &str = "revocations";
 /// The field of a root that says which clients it is for.
 const ENVIRONMENT: &str = "x-deckly-environment";
 /// The field of the signed catalog entry with the time it was approved.
@@ -51,6 +53,7 @@ const CLOCK_BEHIND: &str =
 pub struct Snapshot {
     catalog: Catalog,
     bytes: Vec<u8>,
+    revocations: Revocations,
     generation: u64,
     issued: SystemTime,
     expires: SystemTime,
@@ -64,6 +67,13 @@ impl Snapshot {
     /// The signed `catalog.json`, unchanged.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The releases whose copies must not run, also those that are installed.
+    /// They count offline and from an old snapshot too: a revocation has no
+    /// end. A suspended plugin is not one of them.
+    pub fn revocations(&self) -> &Revocations {
+        &self.revocations
     }
 
     /// Goes up with every new catalog.
@@ -117,6 +127,12 @@ impl Store {
     /// look at the dates or the trust record, and needs writable temporary
     /// storage for verification.
     pub fn cached(&self) -> Result<Option<Snapshot>, String> {
+        Ok(self.accepted()?.map(|(_, snapshot, _)| snapshot))
+    }
+
+    /// The last accepted snapshot, with the root it was accepted under and
+    /// its files.
+    fn accepted(&self) -> Result<Option<(TrustRoot, Snapshot, verify::Files)>, String> {
         let Some(accepted) = state::read::<Accepted>(&self.dir, ACCEPTED, CATALOG)? else {
             return Ok(None);
         };
@@ -127,8 +143,10 @@ impl Store {
         };
         self.pinned
             .follow_all(&accepted.roots)
-            .and_then(|root| verify::verify(&root, known.path(), Unsafe, fetch))
-            .map(|(snapshot, _)| Some(snapshot))
+            .and_then(|root| {
+                let (snapshot, files) = verify::verify(&root, known.path(), Unsafe, fetch)?;
+                Ok(Some((root, snapshot, files)))
+            })
             .map_err(|e| format!("{CATALOG} is not valid: {e}"))
     }
 
@@ -166,17 +184,18 @@ impl Store {
             trust.write(&self.dir)?;
         }
 
-        // The catalog's name is its hash, so an unchanged one is not loaded.
-        let saved = self.cached().ok().flatten().map(|saved| {
-            let hash = deckly_catalog::sha256(&saved.bytes);
-            (format!("{hash}.{CATALOG_FILE}"), saved.bytes)
-        });
+        let saved = self.accepted().ok().flatten();
         let known = folder()?;
         trust.prepare(known.path())?;
         let before = trust.position();
-        let verified = verify::verify(trust.root(), known.path(), Safe, |path| match &saved {
-            Some((name, bytes)) if name == path => Ok(Some(bytes.clone())),
-            _ => load(path),
+        let verified = verify::verify(trust.root(), known.path(), Safe, |path| {
+            // The catalog and the revocations have their hash as a name, so
+            // unchanged ones are not loaded.
+            let same = saved.as_ref().and_then(|(_, _, files)| files.get(path));
+            match same.filter(|_| !path.starts_with(verify::TRUST)) {
+                Some(bytes) => Ok(Some(bytes.clone())),
+                None => load(path),
+            }
         });
         // What was verified before a failure counts, as in TUF.
         let advanced = trust.advance(known.path());
@@ -184,6 +203,17 @@ impl Store {
         let accepted = verified.and_then(|(snapshot, files)| {
             advanced?;
             check_dates(&snapshot, now)?;
+            // Only the offline root can end what a signer revoked, by
+            // replacing that signer.
+            if let Some((root, saved, _)) = &saved
+                && root.same_signers(trust.root())
+                && let Some(gone) = snapshot.revocations.missing_from(&saved.revocations)
+            {
+                return Err(format!(
+                    "the revocation of {} {} is missing",
+                    gone.id, gone.version
+                ));
+            }
             Ok((snapshot, files))
         });
         if accepted.is_ok() {

@@ -47,8 +47,9 @@ fn identical_approved_inputs_give_identical_files() {
 
     let first = tree(&registry.out("first"));
     assert_eq!(first, tree(&registry.out("second")));
-    // One index, five approved releases, three icons and one screenshot.
-    assert_eq!(first.len(), 1 + 5 + 4);
+    // The index, the revocations, five approved releases, three icons and
+    // one screenshot.
+    assert_eq!(first.len(), 2 + 5 + 4);
     let index = String::from_utf8(first["catalog.json"].clone()).unwrap();
     assert!(index.starts_with(r#"{"format":1,"listings":["#));
     // The digest recorded for the screenshot's bytes in the fixture.

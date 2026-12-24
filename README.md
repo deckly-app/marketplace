@@ -11,9 +11,11 @@ tests: the plugins, publishers and packages in it do not exist.
 | --- | --- |
 | `crates/deckly-catalog` | Catalog format v1: parsing, local search, release selection. No I/O. |
 | `crates/deckly-registry` | `deckly-registry` checks the registry and submissions to it, approves them, generates a catalog and publishes it with its signed documents. `catalog-client` is a test client. |
-| `crates/deckly-trust` | Accepts signed, current snapshots of the catalog and remembers the last one. Test keys only. |
+| `crates/deckly-trust` | Accepts signed, current snapshots of the catalog and the revocations and remembers the last one. Test keys only. |
 | `docs/catalog-v1.md` | The contract between the catalog and its readers. |
 | `docs/registry.md` | The records maintainers review, and what is checked. |
+| `docs/reporting.md` | Where bugs, complaints and security reports go, and what maintainers do about them. |
+| `SECURITY.md` | How to report a security problem privately. |
 | `docs/submission-report.md` | An example of the report about a submission. |
 | `docs/signed-snapshots.md` | How a client knows that a catalog is authentic and current. |
 | `docs/publishing.md` | Putting a catalog on a host so that readers always see a complete generation. |
@@ -21,6 +23,7 @@ tests: the plugins, publishers and packages in it do not exist.
 | `docs/handoff-t08.md` | What T09, T10, T13, T17 to T20 and T29 can build on. |
 | `docs/handoff-t11.md` | What T12, T13, T15 and T16 can build on. |
 | `docs/handoff-t12.md` | What to set up on GitHub before approving, and what T13 and T16 can build on. |
+| `docs/handoff-t13.md` | What the owner has to turn on for reports, and what T19 and T22 can build on. |
 | `docs/signer-recovery.md` | What to do when the signer is lost, stolen or expired, and how to rehearse it. |
 
 ## Try it

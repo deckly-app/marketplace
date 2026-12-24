@@ -39,9 +39,9 @@ fn started() -> (Authority, Client) {
 #[test]
 fn missing_and_altered_files_are_refused() {
     let (authority, client) = started();
-    let host = authority.publish(&edition(2, &empty())).unwrap();
+    let host = authority.publish(&all_new(2)).unwrap();
     let loaded: Vec<_> = host.keys().filter(|p| !p.contains("root")).collect();
-    assert_eq!(loaded.len(), 5, "{loaded:?}");
+    assert_eq!(loaded.len(), 7, "{loaded:?}");
     for path in loaded {
         let mut missing = host.clone();
         missing.remove(path);
@@ -77,8 +77,12 @@ fn files_of_two_generations_do_not_mix() {
 
 #[test]
 fn a_generation_never_gets_another_catalog() {
-    let (authority, client) = started();
-    let mut replaced = edition(1, &empty());
+    let authority = Authority::new().unwrap();
+    let client = Client::new(&authority);
+    let mut replaced = edition(1, &fixture());
+    let host = authority.publish(&replaced).unwrap();
+    client.refresh(&host).unwrap();
+    replaced.catalog = empty();
     replaced.revision = 2;
     let host = authority.publish(&replaced).unwrap();
     client.refuses(
@@ -298,7 +302,7 @@ fn a_catalog_that_a_later_role_lists_too_is_refused() {
 
     // Another role with its own files does no harm.
     beside.issue_root().unwrap();
-    beside.other_roles = vec![("other".into(), vec!["revocations.json".into()])];
+    beside.other_roles = vec![("other".into(), vec!["other.json".into()])];
     let host = beside.publish(&edition(3, &empty())).unwrap();
     client.refresh(&host).unwrap();
 }
@@ -309,7 +313,7 @@ fn a_second_role_with_the_publishers_name_is_refused() {
     authority.issue_root().unwrap();
     authority.other_roles = vec![("catalog-publisher".into(), vec!["catalog.json".into()])];
     let host = authority.publish(&edition(2, &empty())).unwrap();
-    client.refuses(&host, "exactly one publisher");
+    client.refuses(&host, "exactly one catalog-publisher");
     assert_eq!(client.cached().generation(), 1);
 }
 
@@ -350,13 +354,13 @@ fn a_snapshot_has_a_limited_number_of_documents() {
     let (mut authority, client) = started();
     let role = |n: usize| (format!("role-{n}"), vec![format!("{n}.json")]);
     authority.issue_root().unwrap();
-    // With the timestamp, snapshot, targets and publisher: 16.
-    authority.other_roles = (0..12).map(role).collect();
+    // With the timestamp, snapshot, targets, publisher and revocations: 16.
+    authority.other_roles = (0..11).map(role).collect();
     let host = authority.publish(&edition(2, &empty())).unwrap();
     client.refresh(&host).unwrap();
 
     authority.issue_root().unwrap();
-    authority.other_roles = (0..13).map(role).collect();
+    authority.other_roles = (0..12).map(role).collect();
     let host = authority.publish(&edition(3, &fixture())).unwrap();
     client.refuses(&host, "more than 16 documents");
     assert_eq!(client.cached().generation(), 2);

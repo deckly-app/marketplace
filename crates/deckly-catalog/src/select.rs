@@ -1,6 +1,6 @@
 //! Local search, and which release a computer is offered.
 
-use crate::{Catalog, Listing, Package, Release, Session};
+use crate::{Catalog, Listing, Package, Release, Session, Withheld};
 use semver::Version;
 
 /// The computer and the Deckly that ask.
@@ -105,20 +105,49 @@ impl Catalog {
     /// The offers for `host` whose texts contain every word of `query`:
     /// matches in the name first, then by name and ID.
     pub fn search(&self, query: &str, host: &Host) -> Vec<Offer<'_>> {
-        let query = query.to_lowercase();
-        let words: Vec<String> = query.split_whitespace().map(String::from).collect();
-        let mut found: Vec<_> = self
-            .listings
-            .iter()
-            .filter_map(|l| l.offer(host))
-            .filter(|o| o.release.matches(o.listing, &words))
-            .map(|o| {
-                let name = o.release.name.to_lowercase();
-                let elsewhere = !words.iter().all(|w| name.contains(w));
-                ((elsewhere, name, &o.listing.id), o)
-            })
-            .collect();
-        found.sort_by(|(a, _), (b, _)| a.cmp(b));
-        found.into_iter().map(|(_, offer)| offer).collect()
+        search(&self.listings, query, host)
     }
+
+    /// What the suspended listings would offer, found like [`Self::search`].
+    /// To show with the reason: nothing here can be installed.
+    pub fn search_suspended(&self, query: &str, host: &Host) -> Vec<(&Withheld, &Release)> {
+        search(self.suspended.iter().map(|w| &w.listing), query, host)
+            .into_iter()
+            .filter_map(|offer| {
+                let mut all = self.suspended.iter();
+                let withheld = all.find(|w| w.listing.id == offer.listing.id)?;
+                Some((withheld, offer.release))
+            })
+            .collect()
+    }
+
+    /// The newest release for a copy of the plugin `id` that the user has.
+    /// It may be the one they have, or an older one. Unlisted plugins still
+    /// get updates, suspended ones do not.
+    pub fn update(&self, id: &str, host: &Host) -> Option<Offer<'_>> {
+        let unlisted = self.unlisted.iter().map(|w| &w.listing);
+        let listing = self.listings.iter().chain(unlisted).find(|l| l.id == id)?;
+        listing.offer(host)
+    }
+}
+
+fn search<'a>(
+    listings: impl IntoIterator<Item = &'a Listing>,
+    query: &str,
+    host: &Host,
+) -> Vec<Offer<'a>> {
+    let query = query.to_lowercase();
+    let words: Vec<String> = query.split_whitespace().map(String::from).collect();
+    let mut found: Vec<_> = listings
+        .into_iter()
+        .filter_map(|l| l.offer(host))
+        .filter(|o| o.release.matches(o.listing, &words))
+        .map(|o| {
+            let name = o.release.name.to_lowercase();
+            let elsewhere = !words.iter().all(|w| name.contains(w));
+            ((elsewhere, name, &o.listing.id), o)
+        })
+        .collect();
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    found.into_iter().map(|(_, offer)| offer).collect()
 }

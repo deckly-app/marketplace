@@ -10,17 +10,21 @@ use std::fmt::Display;
 
 /// Collects a bounded report for one record.
 #[derive(Default)]
-struct Problems(Vec<String>);
+pub(crate) struct Problems(Vec<String>);
 
 impl Problems {
-    fn check(&mut self, ok: bool, problem: impl FnOnce() -> String) {
+    pub fn first(&self) -> Option<&str> {
+        self.0.first().map(String::as_str)
+    }
+
+    pub fn check(&mut self, ok: bool, problem: impl FnOnce() -> String) {
         if !ok && self.0.len() < 100 {
             self.0.push(problem());
         }
     }
 
     /// Text on one line.
-    fn line(&mut self, what: &str, text: &str, max: usize) {
+    pub fn line(&mut self, what: &str, text: &str, max: usize) {
         self.check(!text.trim().is_empty(), || format!("{what} is empty"));
         self.check(text.chars().count() <= max, || {
             format!("{what} is longer than {max} characters")
@@ -45,7 +49,7 @@ impl Problems {
         self.check(count <= max, || format!("more than {max} {what}"));
     }
 
-    fn some(&mut self, what: &str, count: usize, max: usize) {
+    pub fn some(&mut self, what: &str, count: usize, max: usize) {
         self.check(count > 0, || format!("no {what}"));
         self.count(what, count, max);
     }
@@ -64,7 +68,13 @@ impl Problems {
         }
     }
 
-    fn sha256(&mut self, what: &str, hash: &str) {
+    pub fn time(&mut self, what: &str, time: &str) {
+        self.check(valid_time(time), || {
+            format!("{what} is not a time like 2026-01-31T12:00:00Z")
+        });
+    }
+
+    pub fn sha256(&mut self, what: &str, hash: &str) {
         self.check(hash.len() == 64 && is_lower_hex(hash), || {
             format!("{what} has no lowercase SHA-256")
         });
@@ -118,6 +128,17 @@ pub fn valid_id(id: &str) -> bool {
         && !id.starts_with('.')
         && !id.ends_with('.')
         && !id.contains("..")
+}
+
+/// Whether `time` has the one form of a time in these documents,
+/// `YYYY-MM-DDTHH:MM:SSZ`. It is only shown, so nothing else is checked.
+pub fn valid_time(time: &str) -> bool {
+    const FORM: &[u8] = b"0000-00-00T00:00:00Z";
+    time.len() == FORM.len()
+        && time.bytes().zip(FORM).all(|(b, form)| match form {
+            b'0' => b.is_ascii_digit(),
+            _ => b == *form,
+        })
 }
 
 /// Stable versions contain only three u64 components, at most 62 bytes.
@@ -285,6 +306,14 @@ impl Listing {
         });
         p.line("the publisher name", &self.publisher.name, MAX_NAME_CHARS);
         p.https("the repository", &self.repository);
+        if let Some(deprecated) = &self.deprecated {
+            p.line("the reason", &deprecated.reason, MAX_REASON_CHARS);
+            p.time("since", &deprecated.since);
+            let replacement = deprecated.replacement.as_ref();
+            p.check(replacement.is_none_or(|id| valid_id(id)), || {
+                "the replacement is not a plugin ID".into()
+            });
+        }
         p.count("releases", self.releases.len(), MAX_RELEASES);
         if p.0.is_empty() {
             p.check(
@@ -299,11 +328,19 @@ impl Listing {
 
 impl Catalog {
     pub(crate) fn check(&self) -> Result<(), String> {
-        if self.listings.len() > MAX_LISTINGS {
+        if self.all().count() > MAX_LISTINGS {
             return Err(format!("more than {MAX_LISTINGS} listings"));
         }
+        for withheld in self.unlisted.iter().chain(&self.suspended) {
+            let mut p = Problems::default();
+            p.line("the reason", &withheld.reason, MAX_REASON_CHARS);
+            p.time("since", &withheld.since);
+            if let Some(problem) = p.first() {
+                return Err(format!("{}: {problem}", shorten(&withheld.listing.id)));
+            }
+        }
         let mut ids = BTreeSet::new();
-        for listing in &self.listings {
+        for listing in self.all() {
             if let Some(problem) = listing.problems().first() {
                 return Err(format!("{}: {problem}", shorten(&listing.id)));
             }

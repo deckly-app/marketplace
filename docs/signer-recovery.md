@@ -4,7 +4,7 @@ What a maintainer does when the working signer is lost, stolen or has
 expired. The roles and files are in [signed-snapshots.md](signed-snapshots.md).
 
 The working signer is the publishing job's key. It signs the
-`catalog-publisher`, snapshot and timestamp documents. The offline root key
+`catalog-publisher`, `revocations`, snapshot and timestamp documents. The offline root key
 decides who the signer is, so a new signer never needs the old one's consent.
 
 **This is a rehearsed plan, not yet a production procedure.** There is no
@@ -63,7 +63,8 @@ If in doubt whether a key was stolen, treat it as stolen.
      both sign.
 
    Then sign a new targets document with a higher version that delegates
-   `catalog.json`, and only that, to the new key.
+   `catalog.json` and `revocations.json`, each to its own role and nothing
+   else, to the new key.
 6. **Sign a publication with the new key**, from a freshly generated and
    reviewed catalog. Go on above the highest versions from step 2, so no number
    gets a second content. If the thief used up the numbers, go on from the last
@@ -85,8 +86,9 @@ If in doubt whether a key was stolen, treat it as stolen.
     the offline key is kept.
 
 If the thief's catalog was served, also say so to users. A new signer stops new
-installs from it. It does not remove a plugin that was already installed; that
-is for revocations (T13 and T19).
+installs from it. It does not stop a plugin that was already installed: revoke
+that release if the registry approved it. A package that the registry never
+had cannot be revoked. What the thief revoked works again after the change.
 
 ## What clients do meanwhile
 

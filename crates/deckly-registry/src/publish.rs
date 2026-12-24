@@ -7,8 +7,8 @@
 //! that it needs are never changed or removed. See `docs/publishing.md`.
 
 use crate::{clients, read};
-use deckly_catalog::limits::MAX_CATALOG_BYTES;
-use deckly_catalog::{CATALOG_FILE, Catalog, Details, sha256};
+use deckly_catalog::limits::{MAX_CATALOG_BYTES, MAX_REVOCATIONS_BYTES};
+use deckly_catalog::{CATALOG_FILE, Catalog, Details, REVOCATIONS_FILE, Revocations, sha256};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -26,6 +26,9 @@ const MAX_ASSETS: usize = 1_000_000;
 pub(crate) const TRUST: &str = "trust/";
 pub(crate) const TIMESTAMP: &str = "trust/timestamp.json";
 pub(crate) const PUBLISHER: &str = "catalog-publisher";
+/// The files that are signed under their hash, each by the only role for it.
+pub(crate) const SIGNED: [(&str, &str); 2] =
+    [(PUBLISHER, CATALOG_FILE), ("revocations", REVOCATIONS_FILE)];
 
 /// What to do about a host that lost files.
 pub(crate) const PUBLISH_AGAIN: &str = "If the host lost some of its files, \
@@ -62,11 +65,12 @@ impl Publication {
     /// Checks the output of `deckly-registry generate` in `generated` and the
     /// documents that sign it against each other and against what the host
     /// in `site` has published. `signed` has the files by their paths:
-    /// `<sha256>.catalog.json` and `trust/…`. Nothing is written.
+    /// `<sha256>.catalog.json`, `<sha256>.revocations.json` and `trust/…`.
+    /// Nothing is written.
     pub fn prepare(generated: &Path, signed: &Files, site: &Path) -> Result<Self, Vec<String>> {
         let lock = lock(site).map_err(|e| vec![e])?;
-        let (catalog, assets) = generated_files(generated)?;
-        let documents = Documents::check(signed, &catalog)?;
+        let (contents, assets) = generated_files(generated)?;
+        let documents = Documents::check(signed, &contents)?;
         let published = Published::read(site, signed).map_err(|e| vec![e])?;
 
         let current = published.timestamp.as_ref();
@@ -121,7 +125,7 @@ impl Publication {
             .iter()
             .map(|u| (u.path.clone(), u.bytes.clone()))
             .collect();
-        clients::check(site, &planned, current.is_some(), &catalog).map_err(|e| vec![e])?;
+        clients::check(site, &planned, current.is_some(), &contents).map_err(|e| vec![e])?;
         uploads.sort_by_cached_key(|upload| order(&upload.path));
         Ok(Self {
             site: site.to_path_buf(),
@@ -341,22 +345,35 @@ fn file_name(path: &Path) -> Option<String> {
     path.file_name()?.to_str().map(str::to_string)
 }
 
-/// The generated catalog, and every details document and image that it
-/// needs, each checked against the catalog. The folder has nothing else.
-fn generated_files(dir: &Path) -> Result<(Vec<u8>, Files), Vec<String>> {
+/// The generated catalog and revocations, in the order of [`SIGNED`].
+pub(crate) type Contents = [Vec<u8>; 2];
+
+/// The generated catalog and revocations, and every details document and image
+/// that the catalog needs, each checked against it. The folder has nothing
+/// else.
+fn generated_files(dir: &Path) -> Result<(Contents, Files), Vec<String>> {
     let fail = |path: &str, e: String| vec![format!("{path} in {}: {e}", dir.display())];
     read::folder(dir).map_err(|e| fail(".", e))?;
     let bytes = read::file(&dir.join(CATALOG_FILE), MAX_CATALOG_BYTES)
         .map_err(|e| fail(CATALOG_FILE, e))?;
     let catalog = Catalog::parse(&bytes).map_err(|e| fail(CATALOG_FILE, e))?;
 
+    let revoked = read::file(&dir.join(REVOCATIONS_FILE), MAX_REVOCATIONS_BYTES)
+        .map_err(|e| fail(REVOCATIONS_FILE, e))?;
+    let revocations = Revocations::parse(&revoked).map_err(|e| fail(REVOCATIONS_FILE, e))?;
+
     let mut assets = Assets {
         dir,
         files: BTreeMap::new(),
         problems: Vec::new(),
     };
-    for listing in &catalog.listings {
+    for listing in catalog.all() {
         for release in &listing.releases {
+            let mut packages = release.packages.iter();
+            if packages.any(|p| revocations.of(&p.sha256).is_some()) {
+                let problem = format!("{} {} is revoked", listing.id, release.version);
+                assets.problems.push(problem);
+            }
             let icon = &release.icon;
             assets.approved(icon.path(), icon.bytes, &icon.sha256);
             let asset = &release.details;
@@ -397,7 +414,7 @@ fn generated_files(dir: &Path) -> Result<(Vec<u8>, Files), Vec<String>> {
     for path in read::entries(dir, 4).map_err(|e| fail(".", e))? {
         let name = file_name(&path).unwrap_or_default();
         match name.as_str() {
-            CATALOG_FILE => {}
+            CATALOG_FILE | REVOCATIONS_FILE => {}
             "details" | "media" => {
                 for file in read::entries(&path, MAX_ASSETS).map_err(|e| fail(&name, e))? {
                     let relative = format!("{name}/{}", file_name(&file).unwrap_or_default());
@@ -410,7 +427,7 @@ fn generated_files(dir: &Path) -> Result<(Vec<u8>, Files), Vec<String>> {
         }
     }
     if problems.is_empty() {
-        Ok((bytes, assets))
+        Ok(([bytes, revoked], assets))
     } else {
         Err(problems)
     }
@@ -499,23 +516,32 @@ struct Target {
 
 impl Documents {
     /// Follows the timestamp to the snapshot, the snapshot to its documents
-    /// and the publisher's document to the catalog. Signatures are not
-    /// checked here: clients do that, and refuse what does not verify.
-    fn check(signed: &Files, catalog: &[u8]) -> Result<Self, Vec<String>> {
+    /// and its roles' documents to the catalog and the revocations. Signatures
+    /// are not checked here: clients do that, and refuse what does not verify.
+    fn check(signed: &Files, contents: &Contents) -> Result<Self, Vec<String>> {
         let mut problems = Vec::new();
         let mut roots = Vec::new();
-        let catalog_path = format!("{}.{CATALOG_FILE}", sha256(catalog));
-        let mut catalogs = 0;
+        for ((_, file), content) in SIGNED.iter().zip(contents) {
+            let path = named(file, content);
+            match signed.get(&path) {
+                None => problems.push(format!("{path}: the signed file is missing")),
+                Some(bytes) if bytes != content => {
+                    problems.push(format!("{path} does not have the content of its name"));
+                }
+                Some(_) => {}
+            }
+        }
         for (path, bytes) in signed {
             match kind(path) {
-                Some(Kind::Catalog) => {
-                    catalogs += 1;
-                    if *path != catalog_path {
+                Some(Kind::Content(file)) => {
+                    let generated = SIGNED
+                        .iter()
+                        .zip(contents)
+                        .any(|((_, name), c)| *name == file && *path == named(name, c));
+                    if !generated {
                         problems.push(format!(
-                            "{path}: the signed catalog is not the generated catalog.json"
+                            "{path}: the signed file is not the generated {file}"
                         ));
-                    } else if bytes != catalog {
-                        problems.push(format!("{path} does not have the content of its name"));
                     }
                 }
                 Some(_) if bytes.len() as u64 > MAX_DOCUMENT_BYTES => {
@@ -524,12 +550,9 @@ impl Documents {
                 Some(Kind::Document(n, role)) if role == "root" => roots.push(n),
                 Some(_) => {}
                 None => problems.push(format!(
-                    "{path}: is not a signed document or the signed catalog"
+                    "{path}: is not a signed document, catalog or list of revocations"
                 )),
             }
-        }
-        if catalogs == 0 {
-            problems.push(format!("{catalog_path}: the signed catalog is missing"));
         }
         roots.sort_unstable();
         let count = roots.len() as u64;
@@ -563,15 +586,15 @@ impl Documents {
                 roles.insert(role.to_string(), meta.version);
                 if role == PUBLISHER {
                     generation = Some(meta.version);
+                }
+                for ((signer, file), content) in SIGNED.iter().zip(contents) {
                     let entry = targets
                         .targets
-                        .get(CATALOG_FILE)
-                        .filter(|t| t.length == catalog.len() as u64)
-                        .filter(|t| t.hashes.sha256 == sha256(catalog));
-                    if entry.is_none() {
-                        return Err(format!(
-                            "{document} does not sign the generated catalog.json"
-                        ));
+                        .get(*file)
+                        .filter(|t| t.length == content.len() as u64)
+                        .filter(|t| t.hashes.sha256 == sha256(content));
+                    if role == *signer && entry.is_none() {
+                        return Err(format!("{document} does not sign the generated {file}"));
                     }
                 }
                 listed.push(document);
@@ -865,19 +888,27 @@ pub(crate) fn local(site: &Path, path: &str) -> Option<PathBuf> {
 }
 
 enum Kind {
-    Catalog,
+    /// `<sha256>.<file>`, a file of [`SIGNED`].
+    Content(&'static str),
     Timestamp,
     /// `trust/<version>.<role>.json`.
     Document(u64, String),
+}
+
+/// The path of a file that is signed under its hash.
+fn named(file: &str, content: &[u8]) -> String {
+    format!("{}.{file}", sha256(content))
 }
 
 fn kind(path: &str) -> Option<Kind> {
     if path == TIMESTAMP {
         return Some(Kind::Timestamp);
     }
-    if let Some(hash) = path.strip_suffix(&format!(".{CATALOG_FILE}")) {
-        let hex = hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        return hex.then_some(Kind::Catalog);
+    if !path.starts_with(TRUST) {
+        return SIGNED.iter().find_map(|(_, file)| {
+            let hash = path.strip_suffix(file)?.strip_suffix('.')?;
+            crate::approval::is_sha256(hash).then_some(Kind::Content(file))
+        });
     }
     let (version, role) = path
         .strip_prefix(TRUST)?
@@ -912,7 +943,7 @@ fn order(path: &str) -> (u8, u64, String) {
     match kind(path) {
         _ if path.starts_with("media/") => rank(0),
         _ if path.starts_with("details/") => rank(1),
-        Some(Kind::Catalog) => rank(2),
+        Some(Kind::Content(_)) => rank(2),
         Some(Kind::Document(n, role)) => match role.as_str() {
             "targets" => (3, n, String::new()),
             "snapshot" => (5, n, String::new()),

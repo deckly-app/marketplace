@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem or harmful plugin (private)
+    url: https://github.com/deckly-app/marketplace/security/advisories/new
+    about: Only the maintainers can read it. Never describe a security problem in a public issue.
+  - name: A plugin does not work
+    url: https://github.com/deckly-app/marketplace/blob/HEAD/docs/reporting.md#a-plugin-does-not-work
+    about: Its publisher can repair it. How to find the plugin's own repository.
+  - name: Deckly itself does not work
+    url: https://github.com/deckly-app/Deckly/issues
+    about: Bugs in the app, also in its Marketplace page.

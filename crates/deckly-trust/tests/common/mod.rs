@@ -103,3 +103,18 @@ pub fn deep_extension() -> serde_json::Value {
 pub fn edition(generation: u64, catalog: &[u8]) -> Edition {
     Edition::new(generation, catalog)
 }
+
+/// Another catalog and other revocations than `edition(1, &fixture())`, so
+/// that a client has to load every file.
+pub fn all_new(generation: u64) -> Edition {
+    let mut edition = edition(generation, &empty());
+    edition.revocations = serde_json::to_vec(&serde_json::json!({
+        "format": 1,
+        "revocations": [{
+            "id": "com.example.gone", "version": "0.0.1", "packages": ["9".repeat(64)],
+            "reason": "Made up.", "since": "2026-01-02T03:04:05Z"
+        }]
+    }))
+    .unwrap();
+    edition
+}

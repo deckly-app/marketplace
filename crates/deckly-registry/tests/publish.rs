@@ -89,10 +89,12 @@ impl Setup {
 }
 
 fn edition(generation: u64, generated: &Path) -> Edition {
-    Edition::new(
+    let mut edition = Edition::new(
         generation,
         &fs::read(generated.join("catalog.json")).unwrap(),
-    )
+    );
+    edition.revocations = fs::read(generated.join("revocations.json")).unwrap();
+    edition
 }
 
 /// A Deckly with its own state folder, which trusts the test root.
@@ -199,6 +201,7 @@ fn a_published_snapshot_is_read_completely_over_http() {
     // Every details document and image, exactly as generated.
     let mut expected = tree(&generated);
     expected.remove("catalog.json");
+    expected.remove("revocations.json");
     assert_eq!(read.files, expected);
     assert!(read.files.keys().any(|p| p.starts_with("details/")));
     assert!(read.files.keys().any(|p| p.starts_with("media/")));
@@ -206,6 +209,7 @@ fn a_published_snapshot_is_read_completely_over_http() {
     // unsigned index, which nothing could check.
     let published = tree(&setup.site);
     assert!(!published.contains_key("catalog.json"));
+    assert!(!published.contains_key("revocations.json"));
     assert!(published.contains_key("trust/timestamp.json"));
     let requests = server.take_requests();
     assert!(requests.contains(&"/trust/timestamp.json".to_string()));
@@ -226,9 +230,12 @@ fn uploads_follow_the_contract_order_and_end_with_the_timestamp() {
     let kind = |path: &str| match path {
         p if p.starts_with("media/") => 0,
         p if p.starts_with("details/") => 1,
-        p if p.ends_with(".catalog.json") && !p.starts_with("trust/") => 2,
+        p if !p.starts_with("trust/") => {
+            assert!(p.ends_with(".catalog.json") || p.ends_with(".revocations.json"));
+            2
+        }
         p if p.ends_with(".targets.json") => 3,
-        p if p.ends_with(".catalog-publisher.json") => 4,
+        "trust/1.catalog-publisher.json" | "trust/1.revocations.json" => 4,
         p if p.ends_with(".snapshot.json") => 5,
         p if p.ends_with(".root.json") => 6,
         "trust/timestamp.json" => 7,
@@ -591,7 +598,7 @@ fn a_snapshot_version_never_goes_down() {
 #[test]
 fn a_role_is_never_dropped() {
     let mut setup = Setup::new();
-    setup.authority.other_roles = vec![("revocations".into(), Vec::new())];
+    setup.authority.other_roles = vec![("extra".into(), Vec::new())];
     let first = setup.generate("first");
     setup.publish(&first, &setup.sign(1, &first));
     let server = Server::start(&setup.site);
@@ -603,7 +610,7 @@ fn a_role_is_never_dropped() {
     setup.authority.other_roles.clear();
     setup.authority.issue_root().unwrap();
     let signed = setup.sign(2, &second);
-    setup.refused(&second, &signed, "revocations");
+    setup.refused(&second, &signed, "extra");
     still_first(&setup, &server, &reader);
 }
 
@@ -790,11 +797,11 @@ fn client_cases() -> Vec<(&'static str, bool, bool, Change)> {
         ("the next generation", false, true, |_, _| {}),
         ("a first publication", true, true, |_, _| {}),
         ("16 documents", false, true, |a, _| {
-            a.other_roles = roles(12);
+            a.other_roles = roles(11);
             a.issue_root().unwrap();
         }),
         ("17 documents", false, false, |a, _| {
-            a.other_roles = roles(13);
+            a.other_roles = roles(12);
             a.issue_root().unwrap();
         }),
         ("an unknown timestamp key", false, false, |a, _| {
@@ -827,6 +834,17 @@ fn client_cases() -> Vec<(&'static str, bool, bool, Change)> {
                 a.issue_root().unwrap();
             },
         ),
+        ("nobody signs revocations", true, false, |a, _| {
+            a.revocation_paths.clear();
+        }),
+        (
+            "a signer of revocations and catalogs",
+            true,
+            false,
+            |a, _| {
+                a.revocation_paths.push("catalog.json".into());
+            },
+        ),
         ("roots for no environment", true, false, |a, _| {
             *a = Authority::for_environment("").unwrap();
         }),
@@ -834,6 +852,50 @@ fn client_cases() -> Vec<(&'static str, bool, bool, Change)> {
             *a = Authority::for_environment("staging").unwrap();
         }),
     ]
+}
+
+/// `publish` refuses to take a revocation back, as clients do.
+#[test]
+fn a_published_revocation_stays() {
+    let revoked = |package: &str| {
+        serde_json::json!({
+            "id": "com.example.gone", "version": "0.0.1", "packages": [package.repeat(64)],
+            "reason": "Made up.", "since": "2026-02-01T10:00:00Z"
+        })
+    };
+    let (setup, _, second, server, reader) = started();
+    let publish = |generation: u64, list: &[serde_json::Value]| {
+        let text = serde_json::json!({"format": 1, "revocations": list}).to_string();
+        fs::write(second.join("revocations.json"), text).unwrap();
+        setup.sign(generation, &second)
+    };
+    let signed = publish(2, &[revoked("8")]);
+    setup.publish(&second, &signed);
+    assert_eq!(reader.read(&server).unwrap().generation, 2);
+
+    for list in [&[][..], &[revoked("9")]] {
+        let signed = publish(3, list);
+        let missing = "the revocation of com.example.gone 0.0.1 is missing";
+        setup.refused(&second, &signed, missing);
+        let clients = clients_read(&setup, &signed, Some(&reader)).unwrap_err();
+        assert!(clients.contains(missing), "{clients}");
+    }
+
+    // A signed file that is not the generated one, and a catalog that still
+    // offers what is revoked.
+    let other = publish(3, &[revoked("8")]);
+    let signed = publish(3, &[revoked("8"), revoked("9")]);
+    setup.refused(&second, &other, "is not the generated revocations.json");
+    setup.publish(&second, &signed);
+    let catalog = fs::read(second.join("catalog.json")).unwrap();
+    let catalog = deckly_catalog::Catalog::parse(&catalog).unwrap();
+    let mut listed = revoked("8");
+    listed["packages"][0] = catalog.listings[2].releases[0].packages[0]
+        .sha256
+        .clone()
+        .into();
+    let signed = publish(4, &[listed]);
+    setup.refused(&second, &signed, "com.example.sky 0.0.2 is revoked");
 }
 
 /// What a client that read the host, and a new one, say about the host with

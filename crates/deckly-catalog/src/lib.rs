@@ -6,10 +6,12 @@
 mod check;
 mod client;
 pub mod limits;
+mod revocations;
 mod select;
 
-pub use check::{stable_version, valid_id};
+pub use check::{stable_version, valid_id, valid_time};
 pub use client::Client;
+pub use revocations::{REVOCATIONS_FILE, REVOCATIONS_FORMAT, Revocation, Revocations};
 pub use select::{Host, Offer};
 
 use semver::Version;
@@ -27,6 +29,37 @@ pub struct Catalog {
     pub format: u32,
     #[serde(deserialize_with = "limits::listings")]
     pub listings: Vec<Listing>,
+    /// Not shown and not for new installs. Copies that a user has may still
+    /// be updated. These and the suspended ones are not in `listings`, so a
+    /// client that does not know about them offers neither.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "limits::listings")]
+    pub unlisted: Vec<Withheld>,
+    /// Shown with the reason, but neither installed nor updated. Copies that
+    /// a user has go on working.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "limits::listings")]
+    pub suspended: Vec<Withheld>,
+}
+
+/// A listing that is not on offer, and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Withheld {
+    /// When it was decided: `YYYY-MM-DDTHH:MM:SSZ`.
+    pub since: String,
+    /// For the user, on one line.
+    pub reason: String,
+    pub listing: Listing,
+}
+
+/// The maintainers advise against a plugin, which can still be installed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Deprecated {
+    pub since: String,
+    pub reason: String,
+    /// The ID of a plugin to use instead. It may be missing in the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
 }
 
 /// One plugin with its approved releases.
@@ -36,6 +69,8 @@ pub struct Listing {
     pub publisher: Publisher,
     pub badge: Badge,
     pub repository: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<Deprecated>,
     #[serde(deserialize_with = "limits::releases")]
     pub releases: Vec<Release>,
 }
@@ -192,6 +227,12 @@ pub fn sha256(bytes: &[u8]) -> String {
 }
 
 impl Catalog {
+    /// Every listing, also those that are not on offer.
+    pub fn all(&self) -> impl Iterator<Item = &Listing> {
+        let withheld = self.unlisted.iter().chain(&self.suspended);
+        self.listings.iter().chain(withheld.map(|w| &w.listing))
+    }
+
     /// Reads and checks an index. Unknown fields are ignored.
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let fail = |e: String| format!("the catalog is not valid: {e:.200}");

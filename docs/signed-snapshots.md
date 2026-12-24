@@ -14,11 +14,12 @@ signature format of our own.
 | Role | Key | Signs |
 | --- | --- | --- |
 | root | Owner, offline | The keys of the other roles, and the next root |
-| targets | Owner, offline | That `catalog-publisher` may sign `catalog.json` |
+| targets | Owner, offline | That `catalog-publisher` may sign `catalog.json`, and `revocations` may sign `revocations.json` |
 | `catalog-publisher` | Publishing job | The catalog: hash, size, issue time |
+| `revocations` | Publishing job | The revocations: hash, size, issue time |
 | snapshot, timestamp | Publishing job | Which documents are current, and until when |
 
-The publishing job can sign catalogs and nothing else. It cannot name other
+The publishing job can sign catalogs and revocations and nothing else. It cannot name other
 keys, sign other files or extend its own delegation.
 
 ## Files
@@ -30,9 +31,9 @@ Paths are relative to the catalog's base address.
 | `trust/timestamp.json` | Replaced by every publication |
 | `trust/<version>.snapshot.json` | Never |
 | `trust/<version>.targets.json` | Never |
-| `trust/<generation>.catalog-publisher.json` | Never |
+| `trust/<generation>.catalog-publisher.json`, `trust/<version>.revocations.json` | Never |
 | `trust/<version>.root.json` | Never. All versions stay available |
-| `<sha256>.catalog.json` | Never. The exact bytes of `catalog.json` |
+| `<sha256>.catalog.json`, `<sha256>.revocations.json` | Never. The exact bytes of `catalog.json` and `revocations.json` |
 | `details/`, `media/` | Never, as in the catalog format |
 
 Upload `timestamp.json` last: until then readers see the generation before.
@@ -63,18 +64,23 @@ refuses a snapshot when any of these is true:
 - The catalog was issued after it expires.
 - A version is lower than one that was seen before, or has other content.
 - There is not exactly one `catalog-publisher`, its delegation covers more
-  than `catalog.json`, or another role lists that file too.
+  than `catalog.json`, or another role lists that file too. The same for
+  `revocations` and `revocations.json`.
+- A package that the last accepted snapshot revoked is not revoked any more,
+  and the same keys sign the timestamp and snapshot.
 - The root does not ask for consistent snapshots.
 - The computer's clock is before the last successful check, or more than ten
   minutes before the issue time.
-- `Catalog::parse` refuses the catalog.
+- `Catalog::parse` refuses the catalog, or `Revocations::parse` the
+  revocations.
 
 The 30 days are about the first document to expire, counted from the check.
 They limit how long a host can withhold news. They do not limit a single
 document, or the time since the catalog was issued: an unchanged catalog can
 be renewed for years.
 
-A document has at most 64 KiB, a catalog 16 MiB. A snapshot has at most 16
+A document has at most 64 KiB, a catalog 16 MiB, the
+revocations 8 MiB. A snapshot has at most 16
 distinct metadata paths besides roots. Repeated delegations can make
 `tough` process a document more than once, but it is downloaded only once per
 refresh. At most 256 roots can follow the pinned one across all refreshes.
@@ -123,6 +129,22 @@ authorized, until the first of these:
 - The store saves a newer root, timestamp or snapshot. This includes a
   refresh by another process, and one that failed after it saw them.
 - `trust.json` is damaged or lost.
+
+It also names a suspension or revocation as the reason of a refusal.
+`authorize` is for new installs. `authorize_update` is for a plugin that the
+user already has, and allows unlisted ones too.
+
+## What stops a copy
+
+Only `Snapshot::revocations`, and unlike an install that needs no fresh
+snapshot: the saved one counts offline, after a restart and after it has
+expired. An older snapshot is refused, and so is a newer one from the same
+signer that lacks a revocation. A signer that the offline root replaced loses
+its say, also about what it revoked. Clients then follow the new signer's
+list, which comes from the registry's records.
+
+A client learns of a revocation at its next refresh, so a host that withholds
+news also withholds these.
 
 ## What this does not protect against
 
