@@ -40,3 +40,29 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let (height, _) = rest.split_first_chunk()?;
     Some((u32::from_be_bytes(*width), u32::from_be_bytes(*height)))
 }
+
+/// Memory the decoder may use: rows of the widest image, not whole images.
+const MAX_DECODER_BYTES: usize = 8 * 1024 * 1024;
+
+/// Decodes all pixels of a PNG, row by row, to know that it is a picture
+/// that clients can show. Its sides must have been checked.
+pub fn decode(bytes: &[u8]) -> Result<(), String> {
+    let invalid = |e: png::DecodingError| format!("is not a valid PNG: {e}");
+    let limits = png::Limits {
+        bytes: MAX_DECODER_BYTES,
+    };
+    let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits);
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let mut reader = decoder.read_info().map_err(invalid)?;
+    if reader.info().animation_control.is_some() {
+        return Err("is animated".into());
+    }
+    while reader.next_row().map_err(invalid)?.is_some() {}
+    reader.finish().map_err(invalid)?;
+    // The last chunk, with its checksum: nothing is hidden after the image.
+    if !bytes.ends_with(b"\0\0\0\0IEND\xae\x42\x60\x82") {
+        return Err("has data after the image".into());
+    }
+    Ok(())
+}
