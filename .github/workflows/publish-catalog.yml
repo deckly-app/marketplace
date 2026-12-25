@@ -1,0 +1,287 @@
+# Publishes the registry as it is on the default branch to GitHub Pages. A
+# maintainer starts it by hand: after a change of the records, and to renew
+# the dates before the publication expires. docs/publishing.md has the plan,
+# docs/owner-setup.md what the owner sets up first. Until then it stops.
+#
+# `generate` builds the tools and the catalog and has no secret. `sign` has
+# the signer's key and runs only what `generate` built. `check` reads the
+# complete new site as Deckly does. `record` commits it to the branch
+# `catalog-site`, so that no version is used twice, also when the deployment
+# fails. `deploy` replaces the site at once, and `verify` reads the host.
+# When a job fails, the later ones do not run and the host keeps what it has.
+name: Publish the catalog
+
+on:
+  workflow_dispatch:
+    inputs:
+      first-publication:
+        description: Only for the very first one. Nothing was ever published
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One at a time, and none is stopped halfway: each builds on the last.
+concurrency:
+  group: publish-catalog
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  FIRST: ${{ inputs.first-publication }}
+  SITE_BRANCH: catalog-site
+  # How long clients accept this publication as current, at most 29.
+  VALID_DAYS: 28
+
+jobs:
+  generate:
+    name: Generate
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      base: ${{ steps.site.outputs.base }}
+    steps:
+      - name: Get the registry and its tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: registry
+          persist-credentials: false
+      - name: Is it set up?
+        run: |
+          for file in policy.json plugins trust/1.root.json; do
+            if [ ! -e "registry/$file" ]; then
+              echo "::error::Publishing is not set up: there is no $file. See docs/owner-setup.md"
+              exit 1
+            fi
+          done
+      - name: Build the tools
+        run: cargo build --locked -p deckly-registry -p deckly-signing
+        working-directory: registry
+      - name: Check the offline documents
+        # Stops too when Deckly's client has no production root built in.
+        run: registry/target/debug/deckly-sign check registry/trust --pinned
+      - id: site
+        name: Get the site as it was published last
+        run: |
+          mkdir site
+          git -C registry ls-remote origin "refs/heads/$SITE_BRANCH" > found
+          base=$(cut -f 1 found)
+          if [ "$FIRST" = true ]; then
+            if [ -n "$base" ]; then
+              echo "::error::This is not the first publication: there is a branch $SITE_BRANCH"
+              exit 1
+            fi
+            # Nor may a host whose record was lost start again at version 1.
+            address="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}"
+            status=$(curl --silent --show-error --proto =https --max-time 60 \
+              --output answer --write-out '%{http_code}' "$address/trust/timestamp.json")
+            if [ "$status" != 404 ]; then
+              echo "::error::The host answers $status for trust/timestamp.json, not 404"
+              exit 1
+            fi
+          else
+            if [ -z "$base" ]; then
+              echo "::error::There is no branch $SITE_BRANCH. If something was published before, restore the branch. It is the record of used versions"
+              exit 1
+            fi
+            git -C registry fetch --no-tags --depth=1 origin "$base"
+            git -C registry archive "$base" | tar -x -C site
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: Generate the catalog
+        run: |
+          previous=()
+          if [ "$FIRST" != true ]; then
+            registry/target/debug/deckly-sign current site last-good
+            previous=(--previous last-good/catalog.json)
+          fi
+          registry/target/debug/deckly-registry generate registry generated "${previous[@]}"
+      - name: Collect what the other jobs need
+        run: |
+          mkdir -p unsigned/tools
+          cp registry/target/debug/deckly-registry registry/target/debug/deckly-sign unsigned/tools
+          cp -R registry/trust unsigned/trust
+          mv generated site unsigned
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: unsigned
+          if-no-files-found: error
+
+  sign:
+    name: Sign
+    needs: generate
+    # Has the signer's key. It runs no code but the finished tool.
+    environment: catalog-signing
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: .
+      - name: Sign
+        env:
+          DECKLY_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: |
+          if [ -z "$DECKLY_SIGNING_KEY" ]; then
+            echo "::error::The environment catalog-signing has no CATALOG_SIGNING_KEY. See docs/owner-setup.md"
+            exit 1
+          fi
+          first=()
+          if [ "$FIRST" = true ]; then
+            first=(--first)
+          fi
+          mkdir -p site
+          chmod +x tools/deckly-sign
+          tools/deckly-sign sign generated trust site signed --days "$VALID_DAYS" "${first[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: signed
+          if-no-files-found: error
+
+  check:
+    name: Check
+    needs: sign
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: .
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: signed
+      - name: Add the publication to the site and read all of it
+        run: |
+          mkdir -p site
+          chmod +x tools/deckly-registry tools/deckly-sign
+          cp -R site before
+          tools/deckly-registry publish generated signed site
+          before=()
+          if [ "$FIRST" != true ]; then
+            before=(--before before)
+          fi
+          tools/deckly-sign verify trust site --deployed site "${before[@]}"
+          # GitHub's limit for a site is 1 GB.
+          size=$(du --summarize --bytes site | cut -f 1)
+          echo "The site has $size bytes."
+          if [ "$size" -gt 900000000 ]; then
+            echo "::error::The site is too large for GitHub Pages"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: site
+          if-no-files-found: error
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  record:
+    name: Record
+    needs: [generate, check]
+    # The only job that may write to the repository. It has no other secret.
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: registry
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site
+      - id: commit
+        name: Commit the site to its branch
+        env:
+          BASE: ${{ needs.generate.outputs.base }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Only the site's files, with an index of their own.
+          files() { git --git-dir="$PWD/.git" --work-tree="$GITHUB_WORKSPACE/site" "$@"; }
+          export GIT_INDEX_FILE="$GITHUB_WORKSPACE/index"
+          files add --all --force "$GITHUB_WORKSPACE/site"
+          tree=$(files write-tree)
+          parent=()
+          if [ -n "$BASE" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE"
+            parent=(-p "$BASE")
+          fi
+          commit=$(git commit-tree "$tree" "${parent[@]}" \
+            -m "Publication from $GITHUB_SHA, run $GITHUB_RUN_ID")
+          # Never forced: it fails when something else was recorded meanwhile.
+          git push origin "$commit:refs/heads/$SITE_BRANCH"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        working-directory: registry
+
+  deploy:
+    name: Deploy
+    needs: record
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Is this still the newest publication?
+        # Running an old job again must not bring an old site back.
+        env:
+          COMMIT: ${{ needs.record.outputs.commit }}
+        run: |
+          git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/heads/$SITE_BRANCH" > found
+          if [ -z "$COMMIT" ] || [ "$(cut -f 1 found)" != "$COMMIT" ]; then
+            echo "::error::A newer site was recorded. Start a new run"
+            exit 1
+          fi
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  verify:
+    name: Verify the host
+    needs: deploy
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: before
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site
+      - name: Read the host as Deckly does
+        # GitHub's cache may serve the site before for about ten minutes.
+        run: |
+          chmod +x before/tools/deckly-sign
+          before=()
+          if [ "$FIRST" != true ]; then
+            before=(--before before/site)
+          fi
+          address="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}"
+          before/tools/deckly-sign verify before/trust "$address" \
+            --deployed site "${before[@]}" --wait 25

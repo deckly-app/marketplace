@@ -4,11 +4,11 @@ What maintainers do when a plugin does harm, the signer's key is lost or
 stolen, or a publication fails. Follow the numbered steps. The reasons behind
 them are in the linked pages.
 
-**What does not exist yet** (2026-12-25). There is no production key, no tool
-that signs, no host, and no publishing job. Steps marked **[no tool yet]**
-have no command; the [drill](#the-drill) does them with test keys. Deckly
-stops revoked copies only from the version that has deckly-app/Deckly#36, which
-is not released. Private reporting on GitHub is still off.
+**What does not exist yet** (2026-12-25). The tools and the publishing job are
+there, but no production key and no host: the owner has to do
+[owner-setup.md](owner-setup.md) first. Until then the job stops, and the
+[drill](#the-drill) does it all with test keys. Deckly stops revoked copies only
+from the version that has deckly-app/Deckly#36, which is not released.
 
 | What happened | Go to |
 | --- | --- |
@@ -165,18 +165,30 @@ a new version with a new package.
 
 ## Publish the next generation
 
-1. Get the catalog that is published now into `last-good`.
-   `$site` is the folder that the host serves:
+When the records are on the default branch:
+
+```sh
+gh workflow run "Publish the catalog" -R deckly-app/marketplace
+gh run watch -R deckly-app/marketplace
+```
+
+A reviewer of the environment `catalog-signing` has to allow the job **Sign**.
+The run is done when **Verify the host** is green; that can take 25 minutes.
+What each job does is in [publishing.md](publishing.md#github-pages). If one
+fails, go to [6](#6-a-publication-failed).
+
+The same by hand, to look at each step or for the drill. It needs a folder with
+the site and, for real, the signer's key, which only the job has:
+
+```sh
+git clone --branch catalog-site https://github.com/deckly-app/marketplace.git ../site
+site=../site
+```
+
+1. Get the catalog that is published now into `last-good`:
 
    ```sh
-   snapshot=$(jq '.signed.meta["snapshot.json"].version' "$site/trust/timestamp.json")
-   mkdir last-good
-   for pair in catalog-publisher:catalog.json revocations:revocations.json; do
-     role=${pair%%:*} file=${pair#*:}
-     n=$(jq --arg f "$role.json" '.signed.meta[$f].version' "$site/trust/$snapshot.snapshot.json")
-     hash=$(jq -r --arg f "$file" '.signed.targets[$f].hashes.sha256' "$site/trust/$n.$role.json")
-     cp "$site/$hash.$file" "last-good/$file"
-   done
+   cargo run -q -p deckly-signing -- current "$site" last-good
    ```
 
 2. Generate. **Never leave out `--previous`**: it is what notices a missing
@@ -186,9 +198,13 @@ a new version with a new package.
    cargo run -q -- generate "$registry" next --previous last-good/catalog.json
    ```
 
-3. **[no tool yet]** Sign `next` into the folder `signed`, with a generation
-   and version above every one that was used. Do not lose `signed` before
-   step 5 worked.
+3. Sign `next` into the folder `signed`. The tool takes a version above every
+   one that `$site` has. Do not lose `signed` before step 5 worked:
+
+   ```sh
+   cargo run -q -p deckly-signing -- sign next trust "$site" signed --days 28 --key <signer-key>
+   ```
+
 4. Publish:
 
    ```sh
@@ -197,9 +213,14 @@ a new version with a new package.
 
    It says `published: <n> new files`. If it stops, go to
    [6](#6-a-publication-failed).
-5. **[no host yet]** Deploy `$site`, as in
-   [publishing.md](publishing.md#hosts-that-replace-the-whole-site). Then
-   compare `trust/timestamp.json` on the host with the one in `$site`.
+5. Read all of it as Deckly does, before it is deployed and afterwards with
+   the address instead of the folder. Only the job can deploy.
+
+   ```sh
+   cargo run -q -p deckly-signing -- verify trust "$site"
+   cargo run -q -p deckly-signing -- verify trust https://deckly-app.github.io/marketplace \
+     --deployed "$site" --wait 25
+   ```
 
 ## 4. The signer's key is lost
 
@@ -216,7 +237,6 @@ somebody has the key, go to [5](#5-the-signers-key-is-stolen).
 
 2. *Owner:* do steps 4 to 10 of [signer-recovery.md](signer-recovery.md#steps).
    The host is still good, so there is nothing to restore.
-   **[no tool yet]** for the signing.
 3. Check with [8](#8-check-what-clients-do).
 
 If the **root** key is lost, clients cannot be recovered; see
@@ -234,8 +254,13 @@ counts until this is done: the thief can publish over it.
    gh workflow disable "Approve a submission" -R deckly-app/marketplace
    ```
 
-   **[no job yet]** Stop the publishing job too, and take away its access to
-   the key and the host.
+   Stop the publishing job too, and take away the key. Nobody can read a
+   GitHub secret back, but a job could still use it:
+
+   ```sh
+   gh workflow disable "Publish the catalog" -R deckly-app/marketplace
+   gh secret delete CATALOG_SIGNING_KEY --env catalog-signing -R deckly-app/marketplace
+   ```
 2. *Maintainer:* check that the registry itself is untouched. Look at every
    change since the last publication that you trust:
 
@@ -246,9 +271,10 @@ counts until this is done: the thief can publish over it.
    A person made and reviewed each one? If not, undo those first.
 3. *Maintainer:* copy what the host serves to a safe place, as evidence. Then
    restore the last good tree. Do **not** publish yet: clients that saw the
-   thief's files refuse this one, and the old key still counts.
+   thief's files refuse this one, and the old key still counts. The commands
+   are in step 3 of [signer-recovery.md](signer-recovery.md#steps).
 4. *Owner:* steps 4 and 5 of [signer-recovery.md](signer-recovery.md#steps):
-   a new key, a new root and a new targets document. **[no tool yet]**
+   a new key, a new root and a new targets document.
 5. *Maintainer:* [publish the next generation](#publish-the-next-generation)
    with the new signer. `last-good` has to come from the **restored** site. With
    the thief's catalog `generate` refuses, or it asks for records of what
@@ -295,6 +321,17 @@ counts until this is done: the thief can publish over it.
 | hides the new root, with control of the host | Believes the thief until the root or targets document expires | The same | The client has to see it first |
 
 ## 6. A publication failed
+
+**In the workflow:** see which job is red.
+
+| Job | The host | What to do |
+| --- | --- | --- |
+| Generate, Sign, Check | Has not changed | Correct what the message says and start a new run |
+| Record | Has not changed | Somebody changed `catalog-site` meanwhile. Find out who, then start a new run |
+| Deploy | Has the publication before | Run the failed jobs again, or start a new run. The numbers of the failed one are used up; that does no harm |
+| Verify the host | Probably has the new publication | Read the message. `the host serves version <n>` means that the cache is slow or the deployment did not arrive: run the failed job again after a while. Anything else means that clients refuse the site: start a new run, and if that does not help, look at [8](#8-check-what-clients-do) |
+
+**By hand, in a folder:**
 
 Until the last file, `trust/timestamp.json`, is in place, clients read the
 publication before. The one exception is a new signer: after its root is there
@@ -434,8 +471,9 @@ Add a line after each one.
 
 **Not rehearsed for real:**
 
-- Signing outside a test: the keys, the offline computer and the way there and
-  back.
+- Signing with production keys, the offline computer and the way there and
+  back. `cargo test -p deckly-signing` does it with the real tool and throwaway
+  keys.
 - A host, its caches, and restoring it. The drill's host is a folder.
 - GitHub: private reports, who gets notified, the environments, the workflows,
   and stopping them. GitHub's answers about the repaired release are made up.
@@ -450,4 +488,4 @@ Add a line after each one.
 - How fast a report has to be answered, and a revocation published.
 - How often to do the drill. At least before the first real key, and after a
   change to the signing, publishing or client code.
-- What is open for the keys: [signer-recovery.md](signer-recovery.md#open-for-production).
+- What is open for the keys: [owner-setup.md](owner-setup.md#decide-first).

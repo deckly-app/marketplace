@@ -8,11 +8,18 @@ use deckly_trust::testing::Authority;
 use deckly_trust::{Store, TrustRoot};
 
 /// Until the owner provisions one, production accepts nothing at all, also
-/// in a build that has the test signer.
+/// in a build that has the test signer. From then on it is the first root of
+/// this repository: `docs/owner-setup.md` adds both in one change.
 #[test]
-fn production_has_no_root_yet() {
-    let error = TrustRoot::production().unwrap_err();
-    assert!(error.contains("no production root"), "{error}");
+fn production_pins_the_first_root_of_this_repository_or_nothing() {
+    let first = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../trust/1.root.json");
+    if first.exists() {
+        let first = std::fs::read(first).unwrap();
+        assert_eq!(TrustRoot::production().unwrap().bytes(), first);
+    } else {
+        let error = TrustRoot::production().unwrap_err();
+        assert!(error.contains("no production root"), "{error}");
+    }
 }
 
 #[test]

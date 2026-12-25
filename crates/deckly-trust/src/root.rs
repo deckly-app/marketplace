@@ -125,7 +125,8 @@ impl TrustRoot {
         self.version().get().saturating_add(1)
     }
 
-    pub(crate) fn bytes(&self) -> &[u8] {
+    /// The signed root, unchanged. It has public keys only.
+    pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 }
