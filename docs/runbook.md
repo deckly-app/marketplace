@@ -7,8 +7,8 @@ them are in the linked pages.
 **What does not exist yet** (2026-12-25). There is no production key, no tool
 that signs, no host, and no publishing job. Steps marked **[no tool yet]**
 have no command; the [drill](#the-drill) does them with test keys. Deckly
-itself does not stop revoked copies yet: that is deckly-app/Deckly#36. Private
-reporting on GitHub is still off.
+stops revoked copies only from the version that has deckly-app/Deckly#36, which
+is not released. Private reporting on GitHub is still off.
 
 | What happened | Go to |
 | --- | --- |
@@ -360,11 +360,15 @@ These commands do not check signatures. Then the clients:
 | Plugin only suspended | Copies run. No installs or updates | 2 |
 | Saw a thief's catalog | After the new root: only what the registry revoked is blocked | 7 |
 
-This is what the client library `deckly-trust` answers. **Whether Deckly stops
-a running copy cannot be checked yet**; that needs deckly-app/Deckly#36. When
-it exists, also do this on a real computer: install the harmful version from a
-test host, revoke it, refresh, restart without a network, and see that it does
-not start and that its settings are still there.
+This is what the client library `deckly-trust` answers. Deckly itself stops a
+running copy at its next refresh: right after it starts, then about every four
+hours, also when looking for updates is off. The block is kept with the
+installed copy, so it holds without a network and with a damaged
+`accepted.json`. Deckly's own tests check that with test keys.
+
+Also do it on a real computer: install the harmful version from a test host,
+revoke it, refresh, restart without a network, and see that it does not start
+and that its settings are still there.
 
 If a client does something else, keep a copy of its state folder before you
 try anything: a refresh replaces it.
@@ -384,7 +388,8 @@ The drill and its second test hold the first five, so a change shows.
    notice it.
 4. **A client whose `accepted.json` is damaged or gone** has no list of
    revocations. It blocks nothing until it refreshes, and then also accepts a
-   list from the same signer that lacks one.
+   list from the same signer that lacks one. Deckly still blocks the copies it
+   had marked: their install records remember it.
 5. **What a thief revoked stays blocked** until a client has refreshed
    completely with the new signer.
 6. There is no second private way to reach the maintainers.
@@ -432,7 +437,8 @@ Add a line after each one.
 - A host, its caches, and restoring it. The drill's host is a folder.
 - GitHub: private reports, who gets notified, the environments, the workflows,
   and stopping them. GitHub's answers about the repaired release are made up.
-- Deckly itself, and any real computer that has a plugin (deckly-app/Deckly#36).
+- Any real computer that has a plugin. Deckly's own tests cover its part with
+  test keys (deckly-app/Deckly#36).
 - People: reaching the owner, and how long all this takes.
 
 ## For the owner to decide
