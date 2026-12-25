@@ -15,6 +15,10 @@ T28 is deckly-app/Deckly#45. The [runbook](runbook.md) is the result, and
 
 ## T29: production
 
+> **Done in part on 2026-12-25.** The signing tool and the publishing workflow
+> are there: `crates/deckly-signing` and `.github/workflows/publish-catalog.yml`.
+> What is left is the owner's, in [owner-setup.md](owner-setup.md).
+
 Replace each **[no tool yet]**, **[no host yet]** and **[no job yet]** in the
 runbook with a command, and do the drill again with the real tools and
 disposable keys.

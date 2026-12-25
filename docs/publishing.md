@@ -2,13 +2,27 @@
 
 How a generated catalog and its [signed documents](signed-snapshots.md) get
 onto a host, so that readers always find one complete generation. The code is
-`crates/deckly-registry/src/publish.rs`. There is no production host yet: the
-tests publish to a folder that a fixture server serves on a loopback port,
-with disposable keys.
+`crates/deckly-registry/src/publish.rs`; the documents are signed by
+`crates/deckly-signing`. The production host will be
+[GitHub Pages](#github-pages). It is not turned on yet: the tests publish to a
+folder that a fixture server serves on a loopback port, with disposable keys.
 
 ```sh
+deckly-sign sign <generated-folder> <trust-folder> <site-folder> <signed-folder> --days 28
 deckly-registry publish <generated-folder> <signed-folder> <site-folder>
+deckly-sign verify <trust-folder> <site-folder or https address> --before <site-before>
 ```
+
+- `<trust-folder>` has all roots and targets documents, which the owner signs
+  offline: `trust` at the top of this repository.
+- `sign` takes the key from the variable `DECKLY_SIGNING_KEY`, or from
+  `--key <file>`. Its version is one above every version that the site folder
+  has. An unchanged catalog keeps its generation; a changed one gets that
+  version as its generation, so generations can skip numbers. The very first
+  time needs `--first`.
+- `verify` is Deckly's own client with the root that is built into it. It
+  reads all roots, the snapshot, and every details document and image: as a new
+  client, and as one that has read `<site-before>`.
 
 - `<generated-folder>` is the output of `deckly-registry generate`.
 - `<signed-folder>` has what the signer made for that catalog:
@@ -118,7 +132,7 @@ while a cache still serves the old timestamp. Signer recovery is T10.
 
 GitHub Pages and similar hosts deploy a complete folder at once. The order
 then does not matter within one deployment, but the content of each
-deployment does. For T29:
+deployment does. What such a host needs:
 
 - **Build each deployment from the last one.** Keep the deployed tree (for
   example in a branch or as the previous artifact), copy it, run `publish`
@@ -143,13 +157,64 @@ deployment does. For T29:
   have seen, which are in the served `trust/timestamp.json` and the snapshot
   it lists.
 - **Caches.** Deckly asks for each file with `Cache-Control: no-cache` and
-  must reach the host. Whether a CDN in front of the host honours that was
-  not checked. A cached old timestamp is harmless, as every file it leads to
+  must reach the host. GitHub Pages does not honour it, see below. A cached old timestamp is harmless, as every file it leads to
   stays. A cached "not found" for a new file would make refreshes fail until
-  it expires; clients keep their saved catalog meanwhile. Check both against
-  the real host.
-- **Size.** Hosts limit the size of a site; check the current limit for
-  GitHub Pages before relying on it. Approved images make up most of it.
+  it expires; clients keep their saved catalog meanwhile.
+- **Size.** Hosts limit the size of a site. Approved images make up most of it.
+
+## GitHub Pages
+
+The workflow **Publish the catalog** (`.github/workflows/publish-catalog.yml`)
+publishes to <https://deckly-app.github.io/marketplace/>. A maintainer starts it
+by hand on the default branch. **It has never run on GitHub**: until the owner
+has done [owner-setup.md](owner-setup.md), it stops in the first job.
+
+| Job | Does | Can use |
+| --- | --- | --- |
+| Generate | Builds the tools, gets the last site from the branch `catalog-site`, generates with `--previous` | Nothing secret. Reads the repository |
+| Sign | Runs the finished `deckly-sign sign` | The signer's key, in the environment `catalog-signing` |
+| Check | Runs `publish` into the site, and `verify` on all of it | Nothing |
+| Record | Commits the new site to `catalog-site` | May write to the repository |
+| Deploy | Replaces the site on GitHub Pages | May deploy, in the environment `github-pages` |
+| Verify the host | Runs `verify` on the real address, for up to 25 minutes | Nothing |
+
+- **A job that fails stops the ones after it.** Before Deploy, the host has not
+  changed. When Deploy itself fails, GitHub keeps the last deployment.
+- **The branch is the record.** It has every file that was ever meant for the
+  host, also of a deployment that failed. The next run goes on from it, above
+  all its numbers. Never delete it or push to it by hand, except to restore it
+  as in [signer-recovery.md](signer-recovery.md#steps). If the branch and the
+  host are both lost, so are the numbers; then only a new signer lets clients
+  start again.
+- **Run it anew after a failure**, or only the failed jobs of the newest run.
+  Deploy refuses to bring back a site that is no longer the newest record.
+- **Renew.** A publication ends after 28 days (`VALID_DAYS` in the workflow).
+  Then nobody can install until there is a new one. Run it every three weeks
+  at the latest, also when nothing changed. Nothing reminds you.
+
+What GitHub Pages cannot do. Observed on 2026-12-25 at
+`deckly-app.github.io/Deckly/`, with `curl`:
+
+- **It ignores `Cache-Control: no-cache`.** It sends `max-age=600`, and an edge
+  server answered such a request from its cache. So a client can read the
+  publication before for about ten more minutes, on top of its own schedule:
+  **a revocation can arrive that much later.** Nothing wrong is accepted: the
+  older publication is complete and still valid.
+- **It caches "not found" too**, also with `no-cache`: the same cached answer
+  was still there after 9.5 minutes. Every client asks for the next root at
+  each refresh, so a new root can stay "not found" for a while. After a **signer
+  change** a client can then get the new timestamp without the new root. It
+  refuses that and keeps its saved catalog, installs nothing, and works again
+  when the cache has expired. A thief's publication can also be believed for
+  that much longer.
+- **The order of files cannot be kept**, as the whole site changes at once.
+  That is better than the order, except for the mixed answers above. Whether all
+  edge servers change at the same moment was not observed.
+
+Limits, from GitHub's documentation on the same day: a site has at most 1 GB,
+100 GB of traffic a month is a soft limit, and a deployment may take 10 minutes.
+The workflow stops at 900 MB. The first real host check shows whether the
+25 minutes are enough.
 
 ## Tests
 

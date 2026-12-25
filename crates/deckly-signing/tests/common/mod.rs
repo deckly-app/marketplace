@@ -70,9 +70,18 @@ impl Market {
     /// Runs `line`, split at spaces, in the folder. `key` is the publishing
     /// job's secret.
     pub fn run_with(&self, line: &str, input: &str, key: Option<&str>) -> Run {
+        self.run_args(line.split(' '), input, key)
+    }
+
+    pub fn run_args<'a>(
+        &self,
+        args: impl IntoIterator<Item = &'a str>,
+        input: &str,
+        key: Option<&str>,
+    ) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_deckly-sign"));
         command
-            .args(line.split(' '))
+            .args(args)
             .current_dir(self.dir.path())
             .env_remove("DECKLY_SIGNING_KEY")
             .stdin(Stdio::piped())

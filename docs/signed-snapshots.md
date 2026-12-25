@@ -1,8 +1,9 @@
 # Signed snapshots
 
 How a client knows that a [catalog](catalog-v1.md) is authentic and current.
-The code is `crates/deckly-trust`. There is no production key, root or host
-yet; everything here runs on disposable keys.
+The client is `crates/deckly-trust`; `crates/deckly-signing` makes keys and
+signs. There is no production key, root or host yet; everything here runs on
+disposable keys. [owner-setup.md](owner-setup.md) is how that changes.
 
 Signatures, roles, expiry and versions follow
 [The Update Framework](https://theupdateframework.io) (TUF), as implemented by
@@ -18,6 +19,10 @@ signature format of our own.
 | `catalog-publisher` | Publishing job | The catalog: hash, size, issue time |
 | `revocations` | Publishing job | The revocations: hash, size, issue time |
 | snapshot, timestamp | Publishing job | Which documents are current, and until when |
+
+`deckly-sign` uses one offline key for root and targets, and one key for all
+roles of the publishing job. Keys are Ed25519, one signature for each role. The
+client would accept separate keys too.
 
 The publishing job can sign catalogs and revocations and nothing else. It cannot name other
 keys, sign other files or extend its own delegation.
@@ -180,3 +185,25 @@ feature `test-trust`, which a Deckly release must not enable. With it,
 production still refuses a root that says `test`, and the reverse.
 
 The test signer makes its keys in memory and has no way to save them.
+
+`deckly-sign` can save keys, so it has the environment in every file: in the
+first line of a private key, in the `.pub` file and in every root. The normal
+build makes, reads and signs `production` only, and `sign` and `verify` also
+need the root that is built into `TrustRoot::production()`. A build with
+`test-trust` does all that for `test` only. No build does both, and CI also
+checks the build without the feature.
+
+## Key files
+
+| File | Content |
+| --- | --- |
+| Offline key | PKCS #8, encrypted with a passphrase of at least 16 characters: scrypt (N = 2^17, r = 8, p = 1) and AES-256-CBC, by the crate `pkcs8` |
+| Signer's key | PKCS #8, **not encrypted**: the publishing job has nobody to type a passphrase. It is made to be moved into a GitHub secret and deleted |
+| `<key>.pub` | The public half as JSON. Not secret |
+
+A private key is written once, to a new file that only its owner can read
+(mode 600), and never inside a git repository. The tool refuses to use one that
+other users can read. It never prints a key, takes none on the command line, and
+asks for the passphrase without showing it. On Windows it makes no keys, as it
+could not keep the file private there. The format of the encrypted file has no
+checksum of its own: a wrong passphrase and a damaged file look the same.

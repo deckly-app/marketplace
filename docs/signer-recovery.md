@@ -9,10 +9,19 @@ The working signer is the publishing job's key. It signs the
 `catalog-publisher`, `revocations`, snapshot and timestamp documents. The offline root key
 decides who the signer is, so a new signer never needs the old one's consent.
 
-**This is a rehearsed plan, not yet a production procedure.** There is no
-production key, host or signing tool. The steps marked *owner* have no command
-yet; the rehearsal does them with `deckly_trust::testing::Authority`, whose
-keys cannot be saved.
+The tool is `deckly-sign`, in `crates/deckly-signing`. It is made for one
+offline key, which signs both roots and targets documents, and one working key.
+There is no production key yet: [owner-setup.md](owner-setup.md) makes the
+first ones. **Nobody has done this with production keys or on GitHub.**
+
+The commands below are for `bash`, from the top of a clean checkout of the
+default branch, with
+
+```sh
+cargo build --locked -p deckly-signing
+tool="$PWD/target/debug/deckly-sign"
+keys=/path/to/the/offline/keys   # not in a git checkout; the tool refuses that
+```
 
 ## Rehearse it
 
@@ -22,37 +31,97 @@ cargo test -p deckly-trust --test recovery
 
 It makes new keys in memory, signs with them, and lets the real client read
 the result. Client folders are temporary. Nothing has to be cleaned up, and
-no key can be committed by mistake.
+no key can be committed by mistake. The same with the real tool, its key files
+and `deckly-registry publish`:
+
+```sh
+cargo test -p deckly-signing
+```
+
+To go through the commands by hand, build the tool for test keys. It says
+`environment: test`, and neither accepts nor makes anything for production, as
+the normal build does neither for test:
+
+```sh
+cargo build --locked -p deckly-signing --features test-trust --target-dir target/rehearsal
+tool="$PWD/target/rehearsal/debug/deckly-sign"
+```
+
+Do that in a temporary folder outside of the checkout, with its own `trust`
+folder, and delete it afterwards.
 
 ## Which case is it?
 
 | What happened | What to do |
 | --- | --- |
 | The catalog expired, and the key is safe | Publish with new dates. No new root |
-| Only the targets document expired, and the keys are safe | Sign it again offline with a higher version, then publish. No new root |
+| Only the targets document expired, and the keys are safe | The same as when the root expired: `next-root` always renews both |
 | Only the `catalog-publisher` document expired, and the key is safe | Publish a new generation. No new root |
-| The root expired, and the root key is safe | Sign the next root with a later date. The steps below without a new signer |
+| The root expired or soon will, and the root key is safe | [Renew the offline documents](#renew-the-offline-documents) |
 | The signer's key is lost | All steps below |
 | The signer's key is stolen, or may be | All steps below, at once |
-| The targets key is lost or stolen | Sign the next root and targets document with a new targets key, then publish. The signer can stay if its key is safe |
-| The root key is stolen, but still there | All steps below, and replace every key in the same root. The old root key has to sign it too. The thief can also sign a next root, and a client follows the one it sees first |
-| The root key is lost | No recovery for existing clients. They need a Deckly update with a new pinned root, and a migration that does not exist |
+| The offline key is stolen, but still there | All steps below, and replace every key in the same root with `--new-key`. The old root key has to sign it too. The thief can also sign a next root, and a client follows the one it sees first |
+| The offline key and all its copies are lost, or its passphrase | No recovery for existing clients. They need a Deckly update with a new pinned root, and a migration that does not exist |
 
 If in doubt whether a key was stolen, treat it as stolen.
+
+## Renew the offline documents
+
+Once a year, and before `check` says that fewer than 60 days are left. A
+publication is refused when it would outlast them.
+
+```sh
+"$tool" next-root trust --key "$keys/offline-key" --days 365
+"$tool" check trust --pinned
+```
+
+It adds one root and one targets document to `trust` and keeps all keys. Bring
+the two new files to the default branch with a pull request, then run the
+workflow **Publish the catalog**.
 
 ## Steps
 
 1. **Stop publishing.** Turn off the publishing job and take away its access to
-   the key and to the host. Nobody else should be able to change the host.
+   the key and to the host. Nobody else should be able to change the host:
+
+   ```sh
+   gh workflow disable "Publish the catalog" -R deckly-app/marketplace
+   gh secret delete CATALOG_SIGNING_KEY --env catalog-signing -R deckly-app/marketplace
+   ```
 2. **Find the last good publication.** Compare the served catalog with the
    registry's reviewed history. Write down the highest generation, snapshot
    and timestamp versions that were ever served. Keep a copy of what the thief
    published, outside the site.
 3. **Restore the site** to the last good publication, with every root. Clients
    that saw newer versions refuse it until step 7; they can still browse.
+   Every publication of the job is a commit on the branch `catalog-site`. If
+   the newest is not good, put the last good tree on top of it, without
+   rewriting the evidence:
+
+   ```sh
+   git fetch origin catalog-site
+   good=<commit of the last good publication>
+   commit=$(git commit-tree "$good^{tree}" -p origin/catalog-site -m "Restore the site of $good")
+   git push origin "$commit:refs/heads/catalog-site"
+   ```
+
+   That is what the job goes on from. GitHub Pages itself changes with the
+   publication in step 7.
 4. ***Owner:* make a new working key** where the publishing job will use it.
    Only its public half goes to the offline computer. Never use a replaced key
-   again: a root that lists it can make what a thief signed valid again.
+   again: a root that lists it can make what a thief signed valid again. The
+   tool refuses a key that any root had before.
+
+   ```sh
+   work=$(mktemp -d -p /dev/shm)   # in memory, so no disk keeps it
+   "$tool" new-signer-key "$work/signer-key"
+   gh secret set CATALOG_SIGNING_KEY --env catalog-signing -R deckly-app/marketplace \
+     < "$work/signer-key"
+   cp "$work/signer-key.pub" "$keys/signer-key-$(date +%F).pub"
+   rm -r "$work"
+   ```
+
+   Nobody needs a copy of the private half. If it is lost, this is done again.
 5. ***Owner, offline:* sign the next root.**
    - Its version is the last one plus 1, and it has the same
      `x-deckly-environment`.
@@ -64,24 +133,58 @@ If in doubt whether a key was stolen, treat it as stolen.
    - The root key signs it. If the root key changes, the old and the new one
      both sign.
 
-   Then sign a new targets document with a higher version that delegates
+   And a new targets document with a higher version that delegates
    `catalog.json` and `revocations.json`, each to its own role and nothing
-   else, to the new key.
+   else, to the new key. One command signs both and checks all of this:
+
+   ```sh
+   "$tool" next-root trust --key "$keys/offline-key" \
+     --signer "$keys/signer-key-$(date +%F).pub" --days 365
+   "$tool" check trust --pinned
+   ```
+
+   To replace the offline key too, make the new one first with
+   `"$tool" new-offline-key "$keys/offline-key-2"`, and add
+   `--new-key "$keys/offline-key-2"`. From then on only the new one signs.
+
+   Compare the key IDs that `check` prints with those from steps 4 and 5, then
+   bring the two new files in `trust` to the default branch with a pull request.
 6. **Sign a publication with the new key**, from a freshly generated and
    reviewed catalog. Go on above the highest versions from step 2, so no number
    gets a second content. If the thief used up the numbers, go on from the last
    good publication instead: clients forget the old signer's versions when they
-   follow the new root.
+   follow the new root. The publishing job does this step and the next:
+
+   ```sh
+   gh workflow enable "Publish the catalog" -R deckly-app/marketplace
+   gh workflow run "Publish the catalog" -R deckly-app/marketplace
+   ```
+
+   It takes its numbers from the branch `catalog-site`. That is why step 3
+   comes first.
 7. **Try it, then publish.** Before the upload, read the complete new site with
    two clients: a new one, and one that has the thief's or the last good
    publication. Upload the root and the timestamp together, the timestamp last.
-   Between the two, clients cannot refresh.
+   Between the two, clients cannot refresh. The job checks with a new client
+   and one that read the publication on `catalog-site`. GitHub Pages replaces
+   the whole site at once, but its cache can still give out an old "not found"
+   for the root for some minutes; see
+   [publishing.md](publishing.md#github-pages).
 8. **Check the real host** with the same two clients. The new root
    has to arrive, not an old "not found" from a cache, and all earlier roots
    have to be there. Then try the old
    signer's files against the client that has recovered: it must refuse them.
-9. **Destroy the old key** and turn the publishing job on again. Renew the
-   dates once, to see that the job works alone.
+   `evidence` is the thief's site from step 2:
+
+   ```sh
+   site=https://deckly-app.github.io/marketplace
+   "$tool" verify trust "$site" --before evidence
+   # The thief's site with the new roots. This one has to fail.
+   cp trust/*.root.json evidence/trust/
+   "$tool" verify trust evidence
+   ```
+9. **Destroy the old key**: `gh secret set` in step 4 has replaced the only
+   copy. Run the publishing job once more, to see that it renews the dates.
 10. **Write down** the date, the reason, the versions before and after, the
     hash of the new root file, the public key IDs, who took part, and what the
     checks said. Never write down a private key, a passphrase, a token, or where
@@ -138,7 +241,9 @@ and replacing only one of the keys.
 Not rehearsed:
 
 - Real key storage, moving files to and from an offline computer, and the
-  people involved.
+  people involved. The key files and the commands themselves are tested, on
+  Linux only.
+- The commands above that change something on GitHub.
 - A real host and its caches. These tests hand the files to the client
   directly. The [drill](runbook.md#the-drill) restores a site folder, publishes to
   it with `deckly-registry publish` and reads it over HTTP. The tool
@@ -150,13 +255,5 @@ Not rehearsed:
 
 ## Open for production
 
-For the owner to decide before a production root exists (T29):
-
-- Where the root and targets keys are kept, how many there are and how many have
-  to sign. With one root key, losing it means that clients cannot recover.
-- How long the root and the targets document are valid. Short limits what a
-  hidden replacement costs; long means fewer offline sessions.
-- Which tool signs offline, and how files get to that computer and back.
-- Where the working key is kept, and who can stop the publishing job.
-- Who may start a recovery, who has to agree, and how users are told.
-- How often to rehearse with the real tools and disposable keys.
+The owner's decisions, each with a proposal, are in
+[owner-setup.md](owner-setup.md#decide-first).

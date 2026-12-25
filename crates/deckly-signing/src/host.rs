@@ -156,9 +156,14 @@ fn attempt(offline: &Offline, site: &Site, expected: &Expected) -> Result<String
     );
     if let Some(before) = &expected.before {
         let client = folder()?;
-        // It learns the versions even if the site before has expired.
-        if let Err(e) = refresh(offline, &Site::Folder(before.clone()), &client) {
-            text.push_str(&format!("the publication before is not current: {e}\n"));
+        // It learns the versions even if the site before has expired. With
+        // any other problem it would be a new client, and check nothing.
+        match refresh(offline, &Site::Folder(before.clone()), &client) {
+            Err(e) if e.contains("expired") => {
+                text.push_str(&format!("the publication before is not current: {e}\n"));
+            }
+            Err(e) => return Err(format!("the publication before: {e}")),
+            Ok(_) => {}
         }
         let known = refresh(offline, site, &client)
             .map_err(|e| format!("a client that read the publication before: {e}"))?;

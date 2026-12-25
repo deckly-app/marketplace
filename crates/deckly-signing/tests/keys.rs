@@ -176,6 +176,17 @@ fn keys_do_not_stand_in_for_each_other() {
     }
     run.refused("is not the .pub file");
 
+    // Nor when somebody puts it on the command line, in any place.
+    for option in ["--key", "--signer", "--what"] {
+        let line = format!("sign empty trust site signed --days 28 {option} ");
+        let args = line.trim_end().split(' ').chain([private.as_str()]);
+        let run = market.run_args(args, "", None);
+        for line in secret_lines(&private) {
+            assert!(!run.stderr.contains(line));
+        }
+        run.refused("a key never goes on the command line");
+    }
+
     // Damaged keys are refused without a word about their content.
     let damaged = private.replace("BEGIN PRIVATE KEY-----\nM", "BEGIN PRIVATE KEY-----\nN");
     assert_ne!(damaged, private);

@@ -49,7 +49,7 @@ temporary storage.
 
 - `a_replaced_signer_is_followed_and_the_old_one_refused` is the client's side
   with disposable keys. [signer-recovery.md](signer-recovery.md) has the owner's
-  steps and the rehearsal; the tools for them are open.
+  steps, their commands and the rehearsal.
 - The pinned root must stay the first one: saved state is verified from it.
   Replacing the pinned root itself, after losing the root key, needs a
   migration that does not exist. The same goes for the 257th root after it:
@@ -61,9 +61,9 @@ temporary storage.
 - `deckly-registry publish` refuses a timestamp, snapshot or role version
   below the host's, also after a root that replaces the timestamp or
   snapshot key. The contract allows versions to start again then, and both
-  clients accept it, so recovering from a thief who used up the versions
-  needs an exception there. Build it with the recovery tools, and test it
-  against the publisher's checks.
+  clients accept it. Recovering from a thief who used up the versions needs no
+  exception there: the site folder is restored first, and then has none of the
+  thief's versions.
 
 ## T13 and T19: revocations
 
@@ -88,6 +88,10 @@ temporary storage.
   automatically.
 
 ## T29: production
+
+> **Done in part on 2026-12-25.** The signing tool and the publishing workflow
+> are there: `crates/deckly-signing` and `.github/workflows/publish-catalog.yml`.
+> What is left is the owner's, in [owner-setup.md](owner-setup.md).
 
 Decisions for the owner: where the keys live and how many must sign, how long
 each document is valid, whether 30 days is the right limit, and whether a user

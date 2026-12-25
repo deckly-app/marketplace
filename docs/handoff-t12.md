@@ -7,6 +7,9 @@ request), `submission/approve.rs` and `approval.rs` (the record) in
 
 ## Before the first approval: the owner's setup on GitHub
 
+[owner-setup.md](owner-setup.md) has these steps in order, with those for
+publishing.
+
 Without these the rules hold only as long as everybody follows them.
 
 1. Put real account numbers for `owner` and `maintainers` into `policy.json`.

@@ -26,6 +26,10 @@ port and read it over HTTP with `deckly_trust::Store` and
 
 ## T29: production
 
+> **Done in part on 2026-12-25.** The signing tool and the publishing workflow
+> are there: `crates/deckly-signing` and `.github/workflows/publish-catalog.yml`.
+> What is left is the owner's, in [owner-setup.md](owner-setup.md).
+
 - `publish` writes to a local folder. Getting that folder to a real host, and
   what to keep between deployments, is in publishing.md under "Hosts that
   replace the whole site". It was not tried on a real host or behind a CDN.

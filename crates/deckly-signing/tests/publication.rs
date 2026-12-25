@@ -69,7 +69,11 @@ fn a_catalog_is_signed_published_and_read_over_http() {
     assert_eq!(numbers(&market, "site"), (3, 3));
     let read = market.run("verify trust site --before before").success();
     assert!(read.contains("client that read the publication before"));
-    // The host is a publication behind nobody who read the newest.
+    // A site before that cannot be read checks nothing, and is an error.
+    market
+        .run("verify trust site --before nothing")
+        .refused("the publication before: ");
+    // Clients that read the newest one refuse to go back.
     market
         .run("verify trust before --before site")
         .refused("a client that read the publication before");

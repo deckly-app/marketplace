@@ -10,8 +10,8 @@ use pkcs8::der::pem::PemLabel;
 use pkcs8::pkcs5::{pbes2, scrypt};
 use pkcs8::{EncryptedPrivateKeyInfo, LineEnding, PrivateKeyInfo, SecretDocument};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use std::io::{ErrorKind, IsTerminal, Write};
+use std::fs;
+use std::io::{ErrorKind, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tough::key_source::KeySource;
@@ -311,18 +311,27 @@ fn refuse_checkout(path: &Path) -> Result<(), String> {
 
 #[cfg(unix)]
 fn create_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     // Fails when anything is there, also a link. The mode is set as the file
     // is created, so there is no moment when others can open it.
-    let mut file = File::options()
+    let mut file = fs::File::options()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
         .map_err(fail)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    // Some drives, such as most USB sticks, know no owners and ignore it.
+    let private = file.metadata().map(|m| m.permissions().mode() & 0o077 == 0);
+    let written = match private {
+        Ok(true) => file.write_all(bytes).and_then(|()| file.sync_all()),
+        Ok(false) => Err(std::io::Error::other(
+            "this drive cannot keep the file from other users",
+        )),
+        Err(e) => Err(e),
+    };
     if written.is_err() {
         let _ = fs::remove_file(path);
     }

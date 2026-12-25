@@ -12,6 +12,8 @@ tests: the plugins, publishers and packages in it do not exist.
 | `crates/deckly-catalog` | Catalog format v1: parsing, local search, release selection. No I/O. |
 | `crates/deckly-registry` | `deckly-registry` checks the registry and submissions to it, approves them, generates a catalog and publishes it with its signed documents. `catalog-client` is a test client. |
 | `crates/deckly-trust` | Accepts signed, current snapshots of the catalog and the revocations and remembers the last one. Test keys only. |
+| `crates/deckly-signing` | `deckly-sign`: makes the keys, signs the offline documents and each publication, and reads a host as Deckly does. Deckly never links it. |
+| `docs/owner-setup.md` | What the owner sets up before the first publication, in order. |
 | `docs/catalog-v1.md` | The contract between the catalog and its readers. |
 | `docs/registry.md` | The records maintainers review, and what is checked. |
 | `docs/reporting.md` | Where bugs, complaints and security reports go, and what maintainers do about them. |
@@ -61,6 +63,6 @@ diff -r target/fixture-catalog target/fixture-catalog-2
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-# Deckly's build of the client, which has no way to trust a test root
-cargo clippy -p deckly-trust -- -D warnings
+# The builds for production, which have no way to trust a test root
+cargo clippy --workspace -- -D warnings
 ```

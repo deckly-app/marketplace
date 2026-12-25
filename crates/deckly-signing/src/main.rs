@@ -28,6 +28,16 @@ Passphrases are asked for, or read from the input line by line.";
 
 /// Options without a value.
 const FLAGS: [&str; 2] = ["--first", "--pinned"];
+/// Options with one.
+const OPTIONS: [&str; 7] = [
+    "--before",
+    "--days",
+    "--deployed",
+    "--key",
+    "--new-key",
+    "--signer",
+    "--wait",
+];
 
 struct Arguments {
     values: Vec<OsString>,
@@ -55,6 +65,10 @@ impl Arguments {
                 values.push(arg);
                 continue;
             };
+            // Not shown: it could be anything.
+            if !FLAGS.contains(&name) && !OPTIONS.contains(&name) {
+                return Err(Problem::Usage("an option is not known".into()));
+            }
             let value = if FLAGS.contains(&name) {
                 OsString::new()
             } else {
@@ -99,7 +113,7 @@ impl Arguments {
     /// An option that a command does not know must not be ignored.
     fn done(&self) -> Result<(), Problem> {
         match self.options.keys().next() {
-            Some(name) => Err(Problem::Usage(format!("{name:.40} is not known here"))),
+            Some(name) => Err(Problem::Usage(format!("{name} is not known here"))),
             None => Ok(()),
         }
     }
@@ -124,6 +138,11 @@ fn main() -> ExitCode {
 
 fn run() -> Result<String, Problem> {
     let mut args = std::env::args_os().skip(1);
+    // Errors show paths, and a key in the place of one must not get into a log.
+    if std::env::args_os().any(|a| a.to_string_lossy().contains("PRIVATE KEY")) {
+        let problem = "a key never goes on the command line. Others may have seen it: replace it";
+        return Err(Problem::Failed(problem.into()));
+    }
     let command = args.next().unwrap_or_default();
     let command = command.to_string_lossy().into_owned();
     let mut args = Arguments::parse(args)?;
