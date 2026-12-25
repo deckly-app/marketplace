@@ -1,0 +1,42 @@
+[package]
+name = "deckly-signing"
+description = "Makes the Marketplace's keys, signs its catalog and checks a host as Deckly reads it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "deckly-sign"
+path = "src/main.rs"
+
+[features]
+# A tool for disposable test keys only. Without it, the tool makes, signs and
+# accepts production documents only. No build does both.
+test-trust = ["deckly-trust/test-trust"]
+
+[dependencies]
+aws-lc-rs.workspace = true
+deckly-catalog.workspace = true
+deckly-trust.workspace = true
+jiff.workspace = true
+# The standard format for an encrypted private key (PKCS #8, scrypt, AES-256).
+pkcs8.workspace = true
+# Asks for a passphrase without showing it.
+rpassword.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tough.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+# Builds the tool for test keys when its tests run.
+deckly-signing = { path = ".", features = ["test-trust"] }
+deckly-registry.workspace = true
+
+[lints]
+workspace = true
