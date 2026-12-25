@@ -55,8 +55,8 @@ jobs:
           persist-credentials: false
       - name: Is it set up?
         run: |
-          for file in policy.json trust/1.root.json; do
-            if [ ! -f "registry/$file" ]; then
+          for file in policy.json plugins trust/1.root.json; do
+            if [ ! -e "registry/$file" ]; then
               echo "::error::Publishing is not set up: there is no $file. See docs/owner-setup.md"
               exit 1
             fi
@@ -199,6 +199,8 @@ jobs:
       contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,26 +210,29 @@ jobs:
         with:
           name: site
           path: site
-      - name: Commit the site to its branch
+      - id: commit
+        name: Commit the site to its branch
         env:
           BASE: ${{ needs.generate.outputs.base }}
         run: |
-          export GIT_DIR="$GITHUB_WORKSPACE/registry/.git"
-          export GIT_WORK_TREE="$GITHUB_WORKSPACE/site"
-          export GIT_INDEX_FILE="$GITHUB_WORKSPACE/index"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add --all --force .
+          # Only the site's files, with an index of their own.
+          files() { git --git-dir="$PWD/.git" --work-tree="$GITHUB_WORKSPACE/site" "$@"; }
+          export GIT_INDEX_FILE="$GITHUB_WORKSPACE/index"
+          files add --all --force "$GITHUB_WORKSPACE/site"
+          tree=$(files write-tree)
           parent=()
           if [ -n "$BASE" ]; then
             git fetch --no-tags --depth=1 origin "$BASE"
             parent=(-p "$BASE")
           fi
-          commit=$(git commit-tree "$(git write-tree)" "${parent[@]}" \
+          commit=$(git commit-tree "$tree" "${parent[@]}" \
             -m "Publication from $GITHUB_SHA, run $GITHUB_RUN_ID")
           # Never forced: it fails when something else was recorded meanwhile.
           git push origin "$commit:refs/heads/$SITE_BRANCH"
-        working-directory: site
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        working-directory: registry
 
   deploy:
     name: Deploy
@@ -241,6 +246,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Is this still the newest publication?
+        # Running an old job again must not bring an old site back.
+        env:
+          COMMIT: ${{ needs.record.outputs.commit }}
+        run: |
+          git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/heads/$SITE_BRANCH" > found
+          if [ -z "$COMMIT" ] || [ "$(cut -f 1 found)" != "$COMMIT" ]; then
+            echo "::error::A newer site was recorded. Start a new run"
+            exit 1
+          fi
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
