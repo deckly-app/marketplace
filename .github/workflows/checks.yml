@@ -1,0 +1,34 @@
+# Checks every change to the tools, the rules and the records. The ruleset of
+# the default branch requires `Checks` before a pull request can be merged.
+# It runs code from the pull request, so it gets no secrets and may write
+# nothing. What a submission has to pass is in check-submission.yml.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [feature/marketplace, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked --no-fail-fast

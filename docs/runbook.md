@@ -149,7 +149,9 @@ harm only, and only for the releases that do it.
 4. Check it with `cargo run -q -- validate "$registry"`. Then read the ID,
    version and packages in the file once more.
 5. Have the next steps ready before you push: the record is public from then
-   on. A second person reads and merges the pull request.
+   on. One maintainer may do this alone, so that harm is not left standing
+   while nobody else is there. If somebody else can read the pull request at
+   once, let them.
 6. [Publish](#publish-the-next-generation) at once, without waiting for other
    changes.
 7. Check with [8](#8-check-what-clients-do): this release is blocked, the
@@ -445,9 +447,7 @@ Add a line after each one.
 
 - Who leads when the owner cannot be reached, and by what private way the
   maintainers reach each other. Agree on it before the first plugin is listed.
-- Whether one maintainer may revoke alone. This page asks for a second person.
 - How fast a report has to be answered, and a revocation published.
-- Turning on private reports ([reporting.md](reporting.md#what-the-owner-has-to-turn-on)).
 - How often to do the drill. At least before the first real key, and after a
   change to the signing, publishing or client code.
 - What is open for the keys: [signer-recovery.md](signer-recovery.md#open-for-production).
