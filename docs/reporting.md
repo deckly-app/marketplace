@@ -97,7 +97,7 @@ signer is worth nothing, and a thief can revoke plugins too.
 Nothing of this is set by the files here:
 
 - **Private vulnerability reporting** in the repository's settings, under
-  security. Until then the private link does not work.
+  security. On since 2026-12-25. Without it the private link does not work.
 - **Issues**, which are on. The forms count once they are on the default
   branch.
 - Notifications: everybody who has to see private reports needs the right to,

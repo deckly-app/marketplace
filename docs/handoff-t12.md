@@ -24,6 +24,9 @@ Without these the rules hold only as long as everybody follows them.
    deploy key of the repository, so it must have no other with write access.
    Do not require a linear history. The workflow's own token cannot bypass a ruleset, which
    is why there is a key.
+   The ruleset is on since 2026-12-25, with the check `Checks` required and
+   nobody who can bypass it. Deploy keys have to be added to it together with
+   the key; until then the write step of an approval is refused.
 4. Other changes, such as to the policy or a tool, still need pull requests
    and a person who merges them. Whoever can merge there can write an approval
    by hand. Require a review for them, by the owner for `policy.json`,
