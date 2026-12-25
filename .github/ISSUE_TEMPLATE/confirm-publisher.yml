@@ -9,6 +9,10 @@ body:
         to fill in here. A maintainer confirms you once; it does not approve
         any plugin.
 
+        If a plugin does harm or has a security problem, do not write
+        anything about it here:
+        [report it privately](https://github.com/deckly-app/marketplace/security/advisories/new).
+
         The Marketplace is not open yet, so an answer can take a while.
   - type: input
     id: publisher-id
@@ -53,5 +57,7 @@ body:
     attributes:
       label: Before you send it
       options:
-        - label: I may publish for this account, and everybody may read this issue.
+        - label: This is not about a security problem or a harmful plugin. Everybody may read it.
+          required: true
+        - label: I may publish for this account.
           required: true
