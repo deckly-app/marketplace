@@ -1,0 +1,63 @@
+name: Confirm a publisher
+description: You want to submit your first plugin and are not a confirmed publisher yet.
+title: "Publisher: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** `deckly-cli publish --dry-run` prints what
+        to fill in here. A maintainer confirms you once; it does not approve
+        any plugin.
+
+        If a plugin does harm or has a security problem, do not write
+        anything about it here:
+        [report it privately](https://github.com/deckly-app/marketplace/security/advisories/new).
+
+        The Marketplace is not open yet, so an answer can take a while.
+  - type: input
+    id: publisher-id
+    attributes:
+      label: Publisher ID
+      description: Your choice, for good. For example your GitHub name in lower case.
+      placeholder: ada
+    validations:
+      required: true
+  - type: input
+    id: publisher-name
+    attributes:
+      label: Publisher name
+      description: Users see it.
+      placeholder: Ada Lovelace
+    validations:
+      required: true
+  - type: input
+    id: account
+    attributes:
+      label: GitHub account that owns the repository, and its number
+      description: "`gh api user --jq .id` prints your number. For an organization: `gh api orgs/NAME --jq .id`."
+      placeholder: ada, 200
+    validations:
+      required: true
+  - type: input
+    id: plugin
+    attributes:
+      label: ID of the first plugin
+      placeholder: com.ada.clock
+    validations:
+      required: true
+  - type: input
+    id: repository
+    attributes:
+      label: Its public repository
+      placeholder: https://github.com/ada/clock
+    validations:
+      required: true
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Before you send it
+      options:
+        - label: This is not about a security problem or a harmful plugin. Everybody may read it.
+          required: true
+        - label: I may publish for this account.
+          required: true
