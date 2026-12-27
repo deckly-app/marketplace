@@ -1,0 +1,50 @@
+{
+  "signatures": [
+    {
+      "keyid": "3149733ea1d12630efd7c15fdd719ee0ff392c6ad4655d10f5fa7497bd9ec2af",
+      "sig": "1ff0474bdf7bd93f066dac654197d154d2dc22e051d87b7ce56f3bb8cbf352e6e44d6c5dd061e7bbcfb07cab4ba7769601f9abf59d386c2f252d770fe1f3c801"
+    }
+  ],
+  "signed": {
+    "_type": "targets",
+    "delegations": {
+      "keys": {
+        "b2d8d8c40ed97079fbe6d4f5f3e2332e62ef8a0f0144f128f2aa4c77bb0b0661": {
+          "keytype": "ed25519",
+          "keyval": {
+            "public": "c2a224c7b5721bc0e37c8e5ed929da7e9943118f7fb9ac030ff9a27235100abb"
+          },
+          "scheme": "ed25519"
+        }
+      },
+      "roles": [
+        {
+          "keyids": [
+            "b2d8d8c40ed97079fbe6d4f5f3e2332e62ef8a0f0144f128f2aa4c77bb0b0661"
+          ],
+          "name": "catalog-publisher",
+          "paths": [
+            "catalog.json"
+          ],
+          "terminating": true,
+          "threshold": 1
+        },
+        {
+          "keyids": [
+            "b2d8d8c40ed97079fbe6d4f5f3e2332e62ef8a0f0144f128f2aa4c77bb0b0661"
+          ],
+          "name": "revocations",
+          "paths": [
+            "revocations.json"
+          ],
+          "terminating": true,
+          "threshold": 1
+        }
+      ]
+    },
+    "expires": "2027-12-26T17:24:42Z",
+    "spec_version": "1.0.0",
+    "targets": {},
+    "version": 1
+  }
+}
