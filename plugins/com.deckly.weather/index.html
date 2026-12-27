@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="refresh" content="0; url=deckly://install/com.deckly.weather">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Weather for any place in the world on your keys: temperature, forecast, rain, wind, humidity, sunrise and sunset.">
+<title>Weather for Deckly</title>
+<link rel="icon" href="../../buttons/deckly.svg">
+<style>
+:root{color-scheme:light dark;--back:#f6f7f9;--card:#fff;--text:#1f2328;--dim:#59636e;--line:#d8dce1;--accent:#2f6fe0}
+@media (prefers-color-scheme:dark){:root{--back:#141416;--card:#1f1f23;--text:#f2f2f4;--dim:#a8b1bd;--line:#38383f;--accent:#7fb2f5}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--back);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:32px 20px 48px}
+.home{display:inline-flex;align-items:center;gap:10px;margin-bottom:20px;color:var(--text);font-weight:600;text-decoration:none}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.picture{display:block;width:100%;height:auto}
+.about{padding:24px}
+.head{display:flex;align-items:center;gap:16px}
+.head img{border-radius:14px;flex:none}
+h1{margin:0;font-size:28px;line-height:1.2;overflow-wrap:anywhere}
+.by,.small{color:var(--dim);font-size:14px}
+.by,.sentence{margin:4px 0 0;overflow-wrap:anywhere}
+.sentence{margin-top:16px;font-size:18px}
+.buttons{display:flex;flex-wrap:wrap;gap:12px;margin:24px 0 12px}
+.button{padding:11px 22px;border:1.5px solid var(--dim);border-radius:11px;color:var(--text);font-weight:600;text-decoration:none}
+.main{background:#2f6fe0;border-color:#2f6fe0;color:#fff}
+.button:hover{filter:brightness(1.1)}
+a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.small{margin:0}
+.note{margin:20px 0 0;padding:12px 16px;border-left:4px solid #d29922;background:var(--back)}
+details{margin-top:20px;color:var(--dim);font-size:14px}
+summary{cursor:pointer}
+code{display:block;margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font-size:13px;overflow-wrap:anywhere;user-select:all}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<a class="home" href="https://github.com/deckly-app/Deckly#install"><img src="../../buttons/deckly.svg" width="28" height="28" alt="">Deckly Marketplace</a>
+<div class="card">
+<div class="about">
+<div class="head">
+<img src="../../media/403c5651beaa6c2072b022c629916cdb98d4943f120539e8d2fc880991b3cb7b.png" width="64" height="64" alt="">
+<div>
+<h1>Weather</h1>
+<p class="by">Deckly plugin by Deckly</p>
+</div>
+</div>
+<p class="sentence">Weather for any place in the world on your keys: temperature, forecast, rain, wind, humidity, sunrise and sunset.</p>
+<div class="buttons">
+<a class="button main" href="deckly://install/com.deckly.weather">Open in Deckly</a>
+<a class="button" href="https://github.com/deckly-app/Deckly#install">Get Deckly</a>
+</div>
+<p class="small">Needs Deckly 0.0.7 or newer. Deckly shows the plugin, and nothing is installed until you press Install there.</p>
+</div>
+<img class="picture" src="../../media/ad5169448011cef591b35058e690035a4385d9e7c4c4e78ca78bc282a344ac67.png" width="1600" height="560" alt="Weather on the keys">
+</div>
+<details>
+<summary>The button for your README</summary>
+<code>[![Install in Deckly](https://deckly-app.github.io/marketplace/buttons/install-in-deckly.svg)](https://deckly-app.github.io/marketplace/plugins/com.deckly.weather/)</code>
+</details>
+</main>
+</body>
+</html>
