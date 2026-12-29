@@ -100,7 +100,7 @@ author does nothing.
 | `plugins/<id>/` | Everything about a plugin that Deckly shows, with **Open in Deckly** (`deckly://install/<id>`), **Get Deckly** and the line for the README |
 | `install/<id>/` | Opens the plugin in Deckly by itself |
 | `buttons/` | The pictures for READMEs |
-| `web/` | The style, the script, and small pictures for the cards |
+| `web/` | The style, the scripts, and small pictures for the cards |
 
 - The button **Install in Deckly** in a README leads to `install/<id>/`, as
   GitHub removes `deckly:` links from READMEs. That page opens the link by
@@ -108,9 +108,10 @@ author does nothing.
   click in the README, after the browser's own question. Who does not have it
   stays on the page. For a suspended or unlisted plugin it leads to
   `plugins/<id>/`, which says why. No other page opens anything by itself.
-- The site may use web languages, but keeps to one small script without
-  packages, `crates/deckly-registry/src/pages/site.js`. Without it everything
-  can still be read. It searches the cards of the page with the rules of
+- The site may use web languages, but keeps to two small scripts without
+  packages in `crates/deckly-registry/src/pages`. Without them everything can
+  still be read. `theme.js` keeps the choice of **Auto**, **Light** or **Dark**
+  in the browser. `site.js` searches the cards of the page with the rules of
   `Catalog::search`: keep the two alike. It loads and sends nothing.
 - A page cannot tell whether Deckly is installed. When it keeps the focus after
   **Open in Deckly**, it suggests **Get Deckly**. It says from which version on

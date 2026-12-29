@@ -9,7 +9,8 @@
 //! pages open nothing by themselves.
 //!
 //! Everything can be read without scripts. `pages/site.js` adds the search,
-//! which only hides cards of the page, and a hint when Deckly does not open.
+//! which only hides cards of the page, and a hint when Deckly does not open;
+//! `pages/theme.js` the choice between light and dark.
 //!
 //! The pages are not signed and Deckly never reads them. A link names only a
 //! plugin's ID; what Deckly then shows and installs comes from the signed
@@ -42,6 +43,7 @@ const BUTTONS: &str = "buttons";
 const WEB: &str = "web";
 const STYLE: &str = include_str!("pages/site.css");
 const SCRIPT: &str = include_str!("pages/site.js");
+const THEME: &str = include_str!("pages/theme.js");
 
 /// The pictures for READMEs. They keep their addresses for good: READMEs of
 /// other people refer to them.
@@ -135,6 +137,7 @@ pub fn write(generated: &Path, site: &Path) -> Result<usize, String> {
     }
     files.insert(format!("{WEB}/site.css"), STYLE.into());
     files.insert(format!("{WEB}/site.js"), SCRIPT.into());
+    files.insert(format!("{WEB}/theme.js"), THEME.into());
 
     // Nothing is written through a link, and nothing changes if there is one.
     read::folder(site).map_err(|e| fail(site, e))?;
@@ -252,9 +255,10 @@ fn document(head: &Head, up: &str, body: &str) -> String {
     });
     // A new version has a new address, so that no old copy is used with it.
     let version = |text: &str| sha256(text.as_bytes()).get(..12).map(String::from);
-    let (style, script) = (
+    let (style, script, theme) = (
         version(STYLE).unwrap_or_default(),
         version(SCRIPT).unwrap_or_default(),
+        version(THEME).unwrap_or_default(),
     );
     format!(
         r#"<!DOCTYPE html>
@@ -270,6 +274,7 @@ fn document(head: &Head, up: &str, body: &str) -> String {
 <meta property="og:description" content="{description}">
 <meta property="og:url" content="{ADDRESS}{address}">
 {picture}{more}<link rel="icon" href="{up}{BUTTONS}/deckly.svg">
+<script src="{up}{WEB}/theme.js?v={theme}"></script>
 <link rel="stylesheet" href="{up}{WEB}/site.css?v={style}">
 <script src="{up}{WEB}/site.js?v={script}" defer></script>
 </head>
@@ -305,6 +310,11 @@ fn frame(categories: &[home::Category], here: Option<&str>, up: &str, content: &
 <a class="home" href="{up}./"><img src="{up}{BUTTONS}/deckly.svg" width="40" height="40" alt=""><span><b>Deckly</b> Marketplace</span></a>
 <ul>
 {everything}{rows}</ul>
+<div class="themes" role="group" aria-label="Theme" hidden>
+<button type="button" data-choose="auto" aria-pressed="true">Auto</button>
+<button type="button" data-choose="light" aria-pressed="false">Light</button>
+<button type="button" data-choose="dark" aria-pressed="false">Dark</button>
+</div>
 </div></nav>
 <main>
 {content}<footer>Deckly is an unofficial, open-source app. It is not made or supported by Elgato. <a href="{GET_DECKLY}">Get Deckly</a> <a href="{MAKE_A_PLUGIN}">Make a plugin</a> <a href="{REPORT}">Report a plugin</a></footer>
@@ -365,10 +375,9 @@ mod tests {
     #[test]
     fn the_style_and_script_load_nothing() {
         for outside in ["url(", "@import", "http:", "https:", "fetch", "innerHTML"] {
-            assert!(
-                !STYLE.contains(outside) && !SCRIPT.contains(outside),
-                "{outside}"
-            );
+            for text in [STYLE, SCRIPT, THEME] {
+                assert!(!text.contains(outside), "{outside}");
+            }
         }
     }
 }
