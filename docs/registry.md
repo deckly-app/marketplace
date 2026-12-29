@@ -108,9 +108,10 @@ puts a generated catalog and its signed documents on a host folder, in an
 order that keeps the previous generation readable until the new one is
 complete. See [publishing.md](publishing.md).
 
-`deckly-registry pages <generated-folder> <site-folder>` writes the web page of
-each plugin, where a README's button "Install in Deckly" leads. See
-[publishing.md](publishing.md#the-plugins-web-pages).
+`deckly-registry pages <generated-folder> <site-folder>` writes the
+Marketplace website: the cards, a page for each plugin, and the page where a
+README's button "Install in Deckly" leads. See
+[publishing.md](publishing.md#the-website).
 
 `deckly-registry check <registry> <submitted-registry> <report-folder>
 --submitter <GitHub account number>` checks one submitted release before there

@@ -1,23 +1,29 @@
-//! The web page of each plugin, `plugins/<id>/` on the site, where the button
-//! "Install in Deckly" of a README leads.
+//! The Marketplace as a website, next to the catalog: a home page, a page for
+//! each category, `plugins/<id>/` with everything about a plugin, and
+//! `install/<id>/`, where the button "Install in Deckly" of a README leads.
 //!
 //! GitHub removes `deckly:` links from READMEs, so the button needs a page in
-//! between. It is plain HTML without scripts: a page cannot find out which
-//! plugin is wanted or whether Deckly is installed, so there is one page per
-//! plugin and both ways are offered on it.
+//! between. That page opens the link by itself, without a script, so the
+//! button is one click for who has Deckly. A browser that finds no program for
+//! the link stays on the page, which then says where to get Deckly. The other
+//! pages open nothing by themselves.
 //!
-//! The page of a listed plugin opens the link by itself, without a script, so
-//! the button is one click for who has Deckly. A browser that finds no program
-//! for the link stays on the page, which then says where to get Deckly.
+//! Everything can be read without scripts. `pages/site.js` adds the search,
+//! which only hides cards of the page, and a hint when Deckly does not open.
 //!
 //! The pages are not signed and Deckly never reads them. A link names only a
 //! plugin's ID; what Deckly then shows and installs comes from the signed
 //! catalog. All texts are written by publishers, so everything is escaped.
 
+mod home;
+mod plugin;
+mod thumbnail;
+
 use crate::read;
 use deckly_catalog::limits::{MAX_CATALOG_BYTES, MAX_DETAILS_BYTES};
-use deckly_catalog::{Badge, CATALOG_FILE, Catalog, Details, Image, Listing, Release};
+use deckly_catalog::{Badge, CATALOG_FILE, Catalog, Details, Image, Listing, Release, sha256};
 use semver::Version;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -25,9 +31,17 @@ use std::path::Path;
 const FIRST_DECKLY: Version = Version::new(0, 0, 7);
 const ADDRESS: &str = "https://deckly-app.github.io/marketplace/";
 const GET_DECKLY: &str = "https://github.com/deckly-app/Deckly#install";
+const MAKE_A_PLUGIN: &str = "https://deckly-app.github.io/Deckly/";
+const REPORT: &str = "https://github.com/deckly-app/marketplace/issues/new/choose";
+const HOME: &str = "index.html";
 const PLUGINS: &str = "plugins";
+const INSTALL: &str = "install";
+const CATEGORIES: &str = "categories";
 const BUTTONS: &str = "buttons";
-const STYLE: &str = include_str!("pages/style.css");
+/// The style, the script and the small pictures of the pages.
+const WEB: &str = "web";
+const STYLE: &str = include_str!("pages/site.css");
+const SCRIPT: &str = include_str!("pages/site.js");
 
 /// The pictures for READMEs. They keep their addresses for good: READMEs of
 /// other people refer to them.
@@ -47,16 +61,16 @@ const PICTURES: [(&str, &str); 4] = [
     ("deckly.svg", include_str!("pages/deckly.svg")),
 ];
 
-/// Writes the pages of all plugins in the `generated` catalog to `site`,
-/// in place of those of the publication before, and returns their number.
-/// The images they show have to be in `site` already.
+/// Writes the website for the `generated` catalog to `site`, in place of the
+/// one of the publication before, and returns the number of plugins.
+/// The images it shows have to be in `site` already.
 pub fn write(generated: &Path, site: &Path) -> Result<usize, String> {
     let fail = |path: &Path, e: String| format!("{}: {e}", path.display());
     let path = generated.join(CATALOG_FILE);
     let bytes = read::file(&path, MAX_CATALOG_BYTES).map_err(|e| fail(&path, e))?;
     let catalog = Catalog::parse(&bytes)?;
     // Everything is read and made before the site changes.
-    let mut pages = Vec::new();
+    let mut plugins = Vec::new();
     for (listing, standing) in all(&catalog) {
         let Some(release) = listing.releases.iter().max_by_key(|r| &r.version) else {
             continue;
@@ -65,32 +79,129 @@ pub fn write(generated: &Path, site: &Path) -> Result<usize, String> {
         let bytes = read::file(&path, MAX_DETAILS_BYTES).map_err(|e| fail(&path, e))?;
         let details: Details =
             serde_json::from_slice(&bytes).map_err(|e| fail(&path, e.to_string()))?;
-        let picture = details.banner.as_ref().or(details.screenshots.first());
-        pages.push((&listing.id, page(listing, release, picture, standing)));
+        plugins.push(Plugin {
+            listing,
+            release,
+            details,
+            standing,
+        });
     }
+    plugins.sort_by_cached_key(|p| (p.release.name.to_lowercase(), &p.listing.id));
 
-    read::folder(site).map_err(|e| fail(site, e))?;
-    for name in [PLUGINS, BUTTONS] {
-        let dir = site.join(name);
-        if fs::symlink_metadata(&dir).is_ok() {
-            read::folder(&dir).map_err(|e| fail(&dir, e))?;
-            fs::remove_dir_all(&dir).map_err(|e| fail(&dir, e.to_string()))?;
+    // By path relative to the site.
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut thumbnails = BTreeMap::new();
+    for plugin in plugins.iter().filter(|p| p.shown()) {
+        let Some(image) = plugin.card_picture() else {
+            continue;
+        };
+        match thumbnail::make(&generated.join(image.path())) {
+            Ok(jpeg) => {
+                let path = format!("{WEB}/{}.jpg", image.sha256);
+                files.insert(path.clone(), jpeg);
+                thumbnails.insert(image.sha256.as_str(), path);
+            }
+            // The card shows the whole picture then. A picture must not keep
+            // a revocation from being published.
+            Err(e) => eprintln!("no small picture for {}: {e}", plugin.listing.id),
         }
-        fs::create_dir(&dir).map_err(|e| fail(&dir, e.to_string()))?;
     }
-    for (id, html) in &pages {
+    let categories = home::categories(&plugins);
+    let mut page = |path: String, html: String| files.insert(path, html.into_bytes());
+    page(
+        HOME.into(),
+        home::page(&plugins, &categories, None, &thumbnails),
+    );
+    for category in &categories {
+        page(
+            format!("{CATEGORIES}/{}/{HOME}", category.slug),
+            home::page(&plugins, &categories, Some(category), &thumbnails),
+        );
+    }
+    for plugin in &plugins {
         // The catalog was checked: an ID is one plain folder name.
-        let dir = site.join(PLUGINS).join(id);
-        fs::create_dir(&dir)
-            .and_then(|()| fs::write(dir.join("index.html"), html))
-            .map_err(|e| fail(&dir, e.to_string()))?;
+        let id = &plugin.listing.id;
+        page(
+            format!("{PLUGINS}/{id}/{HOME}"),
+            plugin::page(plugin, &plugins, &categories),
+        );
+        page(
+            format!("{INSTALL}/{id}/{HOME}"),
+            plugin::install_page(plugin),
+        );
     }
     for (name, svg) in PICTURES {
-        let path = site.join(BUTTONS).join(name);
-        fs::write(&path, svg).map_err(|e| fail(&path, e.to_string()))?;
+        files.insert(format!("{BUTTONS}/{name}"), svg.into());
     }
-    Ok(pages.len())
+    files.insert(format!("{WEB}/site.css"), STYLE.into());
+    files.insert(format!("{WEB}/site.js"), SCRIPT.into());
+
+    // Nothing is written through a link, and nothing changes if there is one.
+    read::folder(site).map_err(|e| fail(site, e))?;
+    let folders = [PLUGINS, INSTALL, CATEGORIES, BUTTONS, WEB].map(|name| site.join(name));
+    let there = |path: &Path| fs::symlink_metadata(path).is_ok();
+    for dir in folders.iter().filter(|dir| there(dir)) {
+        read::folder(dir).map_err(|e| fail(dir, e))?;
+    }
+    let home = site.join(HOME);
+    if fs::symlink_metadata(&home).is_ok_and(|m| !m.is_file()) {
+        return Err(fail(&home, "is not a file".into()));
+    }
+    for dir in folders.iter().filter(|dir| there(dir)) {
+        fs::remove_dir_all(dir).map_err(|e| fail(dir, e.to_string()))?;
+    }
+    for (name, bytes) in &files {
+        let path = site.join(name);
+        let written = match path.parent() {
+            Some(dir) => fs::create_dir_all(dir),
+            None => Ok(()),
+        };
+        written
+            .and_then(|()| fs::write(&path, bytes))
+            .map_err(|e| fail(&path, e.to_string()))?;
+    }
+    Ok(plugins.len())
 }
+
+/// A plugin as its newest release describes it.
+struct Plugin<'a> {
+    listing: &'a Listing,
+    release: &'a Release,
+    details: Details,
+    standing: Standing<'a>,
+}
+
+impl Plugin<'_> {
+    /// Whether it has a card. An unlisted plugin has only its page.
+    fn shown(&self) -> bool {
+        !matches!(self.standing, Standing::Unlisted(_))
+    }
+
+    fn card_picture(&self) -> Option<&Image> {
+        let details = &self.details;
+        details.screenshots.first().or(details.banner.as_ref())
+    }
+
+    /// The systems it has a program for: the word for the search, and the name.
+    fn systems(&self) -> Vec<(&'static str, &'static str)> {
+        let has = |os: &str| {
+            let targets = self.release.packages.iter().flat_map(|p| &p.targets);
+            targets.into_iter().any(|t| t.target.contains(os))
+        };
+        SYSTEMS
+            .iter()
+            .filter(|(os, _, _)| has(os))
+            .map(|(_, word, name)| (*word, *name))
+            .collect()
+    }
+}
+
+/// Part of the target triple, the word for the search, and the name.
+const SYSTEMS: [(&str, &str, &str); 3] = [
+    ("windows", "windows", "Windows"),
+    ("darwin", "macos", "macOS"),
+    ("linux", "linux", "Linux"),
+];
 
 /// What the maintainers decided about a plugin.
 enum Standing<'a> {
@@ -110,115 +221,97 @@ fn all(catalog: &Catalog) -> impl Iterator<Item = (&Listing, Standing<'_>)> {
         .chain(unlisted.map(|w| (&w.listing, Standing::Unlisted(&w.reason))))
 }
 
-fn page(
-    listing: &Listing,
-    release: &Release,
-    picture: Option<&Image>,
-    standing: Standing,
-) -> String {
-    let id = escape(&listing.id);
-    let name = escape(&release.name);
-    let sentence = escape(&release.summary);
-    let publisher = escape(&listing.publisher.name);
-    let badge = match listing.badge {
-        Badge::Deckly => "Deckly plugin",
-        Badge::Community => "Community plugin",
-    };
-    let image = |image: &Image| format!("../../{}", image.path());
-    let picture = picture.map_or_else(String::new, |p| {
+fn badge(plugin: &Plugin) -> &'static str {
+    match plugin.listing.badge {
+        Badge::Deckly => "<span class=\"badge deckly\">Deckly</span>",
+        Badge::Community => "<span class=\"badge\">Community</span>",
+    }
+}
+
+/// What a page is about, for its head.
+struct Head<'a> {
+    title: &'a str,
+    description: &'a str,
+    /// The page's own address, relative to the site.
+    address: &'a str,
+    picture: Option<&'a Image>,
+    /// More elements, as HTML.
+    more: &'a str,
+}
+
+/// A whole page. `up` leads from the page to the site's root.
+fn document(head: &Head, up: &str, body: &str) -> String {
+    let title = escape(head.title);
+    let description = escape(head.description);
+    let picture = head.picture.map_or_else(String::new, |image| {
         format!(
-            "<img class=\"picture\" src=\"{}\" width=\"{}\" height=\"{}\" alt=\"{name} on the keys\">\n",
-            image(p),
-            p.width,
-            p.height
+            "<meta property=\"og:image\" content=\"{ADDRESS}{}\">\n\
+             <meta name=\"twitter:card\" content=\"summary_large_image\">\n",
+            image.path()
         )
     });
-    let note = |text: String| format!("<p class=\"note\">{text}</p>\n");
-    let (note, open) = match &standing {
-        Standing::Listed => (String::new(), true),
-        Standing::Suspended(why) => (
-            note(format!(
-                "The maintainers paused this plugin, so it cannot be installed now: {}",
-                escape(why)
-            )),
-            true,
-        ),
-        Standing::Unlisted(why) => (
-            note(format!(
-                "This plugin is not in the Marketplace any more: {}",
-                escape(why)
-            )),
-            false,
-        ),
-    };
-    let refresh = match standing {
-        Standing::Listed => {
-            format!("<meta http-equiv=\"refresh\" content=\"0; url=deckly://install/{id}\">\n")
-        }
-        // There is something to read first, and nothing to install.
-        Standing::Suspended(_) | Standing::Unlisted(_) => String::new(),
-    };
-    let first = FIRST_DECKLY.max(release.deckly.min.clone());
-    let (main, needs, author) = if open {
-        (
-            format!("<a class=\"button main\" href=\"deckly://install/{id}\">Open in Deckly</a>\n"),
-            format!(
-                "<p class=\"small\">Needs Deckly {first} or newer. Deckly shows the plugin, and \
-                 nothing is installed until you press Install there.</p>\n"
-            ),
-            format!(
-                "<details>\n<summary>The button for your README</summary>\n\
-                 <code>{}</code>\n</details>\n",
-                escape(&readme_line(&listing.id))
-            ),
-        )
-    } else {
-        Default::default()
-    };
+    // A new version has a new address, so that no old copy is used with it.
+    let version = |text: &str| sha256(text.as_bytes()).get(..12).map(String::from);
+    let (style, script) = (
+        version(STYLE).unwrap_or_default(),
+        version(SCRIPT).unwrap_or_default(),
+    );
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-{refresh}<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="{sentence}">
-<title>{name} for Deckly</title>
-<link rel="icon" href="../../buttons/deckly.svg">
-<style>
-{STYLE}</style>
+<title>{title}</title>
+<meta name="description" content="{description}">
+<meta property="og:title" content="{title}">
+<meta property="og:description" content="{description}">
+<meta property="og:url" content="{ADDRESS}{address}">
+{picture}{more}<link rel="icon" href="{up}{BUTTONS}/deckly.svg">
+<link rel="stylesheet" href="{up}{WEB}/site.css?v={style}">
+<script src="{up}{WEB}/site.js?v={script}" defer></script>
 </head>
 <body>
-<main>
-<a class="home" href="{GET_DECKLY}"><img src="../../buttons/deckly.svg" width="28" height="28" alt="">Deckly Marketplace</a>
-<div class="card">
-<div class="about">
-<div class="head">
-<img src="{icon}" width="64" height="64" alt="">
-<div>
-<h1>{name}</h1>
-<p class="by">{badge} by {publisher}</p>
-</div>
-</div>
-<p class="sentence">{sentence}</p>
-{note}<div class="buttons">
-{main}<a class="button" href="{GET_DECKLY}">Get Deckly</a>
-</div>
-{needs}</div>
-{picture}</div>
-{author}</main>
-</body>
+{body}</body>
 </html>
 "#,
-        icon = image(&release.icon),
+        address = head.address,
+        more = head.more,
     )
 }
 
-/// The line that an author pastes into a README.
-fn readme_line(id: &str) -> String {
+/// The categories beside the content of a page.
+fn frame(categories: &[home::Category], here: Option<&str>, up: &str, content: &str) -> String {
+    let row = |address: &str, label: &str, count: usize| {
+        let current = match here == Some(address) {
+            true => " aria-current=\"page\"",
+            false => "",
+        };
+        format!(
+            "<li><a href=\"{up}{address}\"{current}>{}<span>{count}</span></a></li>\n",
+            escape(label)
+        )
+    };
+    let mut rows = String::new();
+    for category in categories {
+        rows.push_str(&row(&category.address(), &category.label, category.count));
+    }
+    let total = categories.first().map_or(0, |c| c.total);
     format!(
-        "[![Install in Deckly]({ADDRESS}{BUTTONS}/install-in-deckly.svg)]({ADDRESS}{PLUGINS}/{id}/)"
+        r#"<div class="shell">
+<nav class="side" aria-label="Categories"><div class="stay">
+<a class="home" href="{up}./"><img src="{up}{BUTTONS}/deckly.svg" width="40" height="40" alt=""><span><b>Deckly</b> Marketplace</span></a>
+<ul>
+{everything}{rows}</ul>
+</div></nav>
+<main>
+{content}<footer>Deckly is an unofficial, open-source app. It is not made or supported by Elgato. <a href="{GET_DECKLY}">Get Deckly</a> <a href="{MAKE_A_PLUGIN}">Make a plugin</a> <a href="{REPORT}">Report a plugin</a></footer>
+</main>
+</div>
+"#,
+        everything = row("./", "All plugins", total),
     )
 }
 
@@ -232,6 +325,13 @@ fn escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
+            // They could hide text or show it in another order.
+            '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}' => {}
             c if c.is_control() => out.push(' '),
             c => out.push(c),
         }
@@ -249,6 +349,7 @@ mod tests {
             escape("<script>\"&'\n</script>"),
             "&lt;script&gt;&quot;&amp;&#39; &lt;/script&gt;"
         );
+        assert_eq!(escape("Dice\u{202E}yb\u{2066}\u{200B}"), "Diceyb");
     }
 
     #[test]
@@ -258,6 +359,16 @@ mod tests {
             for outside in ["<text", "<script", "href", "url(", "font"] {
                 assert!(!svg.contains(outside), "{name} has {outside}");
             }
+        }
+    }
+
+    #[test]
+    fn the_style_and_script_load_nothing() {
+        for outside in ["url(", "@import", "http:", "https:", "fetch", "innerHTML"] {
+            assert!(
+                !STYLE.contains(outside) && !SCRIPT.contains(outside),
+                "{outside}"
+            );
         }
     }
 }

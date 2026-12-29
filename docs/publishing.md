@@ -86,32 +86,54 @@ finds mistakes, not a host that was taken over. Unsigned `catalog.json` and
 directly for this, and so needs a C compiler to build, as `deckly-trust`
 does. It does not depend on `deckly-trust`.
 
-## The plugins' web pages
+## The website
 
-`deckly-registry pages <generated-folder> <site-folder>` writes
-`plugins/<id>/index.html` for every plugin in the catalog, and `buttons/` with
-the pictures for READMEs. The workflow runs it after `publish`, so a newly
-listed plugin has its page with the publication that lists it. Its author does
-nothing.
+`deckly-registry pages <generated-folder> <site-folder>` writes the Marketplace
+as a website next to the catalog. The workflow runs it after `publish`, so a
+newly listed plugin is on the site with the publication that lists it. Its
+author does nothing.
 
-- The button **Install in Deckly** in a README leads to that page, as GitHub
-  removes `deckly:` links from READMEs. The page has **Open in Deckly**
-  (`deckly://install/<id>`), **Get Deckly**, and the line for the README.
-- The page of a listed plugin opens that link by itself (`http-equiv="refresh"`),
-  so who has Deckly gets there with the one click in the README, after the
-  browser's own question. Who does not have it stays on the page. A suspended
-  plugin's page opens nothing by itself.
-- No scripts, so it cannot tell whether Deckly is installed. It says from which
-  version on Deckly opens the links: `FIRST_DECKLY` in
-  `crates/deckly-registry/src/pages.rs`. **Set it to the version that is
-  released with them before the first pages are published.**
-- A suspended plugin's page says why. An unlisted one's too, without the link.
-  A plugin that is not in the catalog has no page.
+| Address | Page |
+| --- | --- |
+| `index.html` | A card for every plugin, by name |
+| `categories/<category>/` | The cards of one category |
+| `plugins/<id>/` | Everything about a plugin that Deckly shows, with **Open in Deckly** (`deckly://install/<id>`), **Get Deckly** and the line for the README |
+| `install/<id>/` | Opens the plugin in Deckly by itself |
+| `buttons/` | The pictures for READMEs |
+| `web/` | The style, the script, and small pictures for the cards |
+
+- The button **Install in Deckly** in a README leads to `install/<id>/`, as
+  GitHub removes `deckly:` links from READMEs. That page opens the link by
+  itself (`http-equiv="refresh"`), so who has Deckly gets there with the one
+  click in the README, after the browser's own question. Who does not have it
+  stays on the page. For a suspended or unlisted plugin it leads to
+  `plugins/<id>/`, which says why. No other page opens anything by itself.
+- The site may use web languages, but keeps to one small script without
+  packages, `crates/deckly-registry/src/pages/site.js`. Without it everything
+  can still be read. It searches the cards of the page with the rules of
+  `Catalog::search`: keep the two alike. It loads and sends nothing.
+- A page cannot tell whether Deckly is installed. When it keeps the focus after
+  **Open in Deckly**, it suggests **Get Deckly**. It says from which version on
+  Deckly opens the links: `FIRST_DECKLY` in
+  `crates/deckly-registry/src/pages.rs`.
+- A suspended plugin has a card that says so. An unlisted one has only its
+  page. Neither has the link. A plugin that is not in the catalog has no page.
 - The pages are not signed, and Deckly never reads them. Somebody who can
   change them can send people elsewhere, as with any web page, but a link only
   names an ID, and Deckly shows and installs from the signed catalog alone.
-- Unlike the signed files, they are replaced with each publication. The names
-  in `buttons/` never change: READMEs of other people refer to them.
+- Unlike the signed files, they are replaced with each publication, so a change
+  of the site is seen after the next one. The addresses of `plugins/`,
+  `install/` and `buttons/` never change: READMEs of other people refer to them.
+
+To look at the site locally:
+
+```sh
+cargo build -p deckly-registry
+target/debug/deckly-registry generate . /tmp/generated
+cp -R /tmp/generated /tmp/site
+target/debug/deckly-registry pages /tmp/generated /tmp/site
+python3 -m http.server --directory /tmp/site
+```
 
 ## Upload order
 

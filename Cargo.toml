@@ -19,6 +19,7 @@ deckly-registry = { path = "crates/deckly-registry" }
 deckly-trust = { path = "crates/deckly-trust" }
 deckly-verify-build = { git = "https://github.com/deckly-app/plugin-workflows", rev = "8f801ac7e4604b1afc58a4a689d1dcfc35e8c8de" }
 futures = { version = "0.3.34", default-features = false, features = ["std"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 pkcs8 = { version = "0.10.2", default-features = false, features = ["encryption", "pem", "std"] }
 png = "0.18.1"
@@ -46,10 +47,14 @@ expect_used = "deny"
 panic = "deny"
 indexing_slicing = "deny"
 
-# One passphrase takes scrypt ten seconds without optimization.
+# One passphrase takes scrypt ten seconds without optimization, and the small
+# pictures of the website take long too.
 [profile.dev.package]
+fdeflate.opt-level = 3
 hmac.opt-level = 3
+image.opt-level = 3
 pbkdf2.opt-level = 3
+png.opt-level = 3
 salsa20.opt-level = 3
 scrypt.opt-level = 3
 sha2.opt-level = 3

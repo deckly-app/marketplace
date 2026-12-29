@@ -17,6 +17,8 @@ deckly-plugin-protocol.workspace = true
 deckly-verify-build.workspace = true
 # Checks a publication as clients will, before it is published.
 futures.workspace = true
+# Small pictures for the website.
+image.workspace = true
 jiff.workspace = true
 png.workspace = true
 semver.workspace = true
