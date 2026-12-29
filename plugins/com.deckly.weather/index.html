@@ -2,67 +2,100 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<meta http-equiv="refresh" content="0; url=deckly://install/com.deckly.weather">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="Weather for any place in the world on your keys: temperature, forecast, rain, wind, humidity, sunrise and sunset.">
 <title>Weather for Deckly</title>
+<meta name="description" content="Weather for any place in the world on your keys: temperature, forecast, rain, wind, humidity, sunrise and sunset.">
+<meta property="og:title" content="Weather for Deckly">
+<meta property="og:description" content="Weather for any place in the world on your keys: temperature, forecast, rain, wind, humidity, sunrise and sunset.">
+<meta property="og:url" content="https://deckly-app.github.io/marketplace/plugins/com.deckly.weather/">
+<meta property="og:image" content="https://deckly-app.github.io/marketplace/media/ad5169448011cef591b35058e690035a4385d9e7c4c4e78ca78bc282a344ac67.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="../../buttons/deckly.svg">
-<style>
-:root{color-scheme:light dark;--back:#f6f7f9;--card:#fff;--text:#1f2328;--dim:#59636e;--line:#d8dce1;--accent:#2f6fe0}
-@media (prefers-color-scheme:dark){:root{--back:#141416;--card:#1f1f23;--text:#f2f2f4;--dim:#a8b1bd;--line:#38383f;--accent:#7fb2f5}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--back);color:var(--text);font:16px/1.5 system-ui,sans-serif}
-main{max-width:720px;margin:0 auto;padding:32px 20px 48px}
-.home{display:inline-flex;align-items:center;gap:10px;margin-bottom:20px;color:var(--text);font-weight:600;text-decoration:none}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden}
-.picture{display:block;width:100%;height:auto}
-.about{padding:24px}
-.head{display:flex;align-items:center;gap:16px}
-.head img{border-radius:14px;flex:none}
-h1{margin:0;font-size:28px;line-height:1.2;overflow-wrap:anywhere}
-.by,.small{color:var(--dim);font-size:14px}
-.by,.sentence{margin:4px 0 0;overflow-wrap:anywhere}
-.sentence{margin-top:16px;font-size:18px}
-.buttons{display:flex;flex-wrap:wrap;gap:12px;margin:24px 0 12px}
-.button{padding:11px 22px;border:1.5px solid var(--dim);border-radius:11px;color:var(--text);font-weight:600;text-decoration:none}
-.main{background:#2f6fe0;border-color:#2f6fe0;color:#fff}
-.button:hover{filter:brightness(1.1)}
-a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-.small{margin:0}
-.note{margin:20px 0 0;padding:12px 16px;border-left:4px solid #d29922;background:var(--back)}
-details{margin-top:20px;color:var(--dim);font-size:14px}
-summary{cursor:pointer}
-code{display:block;margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font-size:13px;overflow-wrap:anywhere;user-select:all}
-a{color:var(--accent)}
-</style>
+<script src="../../web/theme.js?v=ead9b3e034b5"></script>
+<link rel="stylesheet" href="../../web/site.css?v=9337b81a4fcc">
+<script src="../../web/site.js?v=a58678e73f67" defer></script>
 </head>
 <body>
+<div class="shell">
+<nav class="side" aria-label="Categories"><div class="stay">
+<a class="home" href="../.././"><img src="../../buttons/deckly.svg" width="40" height="40" alt=""><span><b>Deckly</b> Marketplace</span></a>
+<ul>
+<li><a href="../.././">All plugins<span>2</span></a></li>
+<li><a href="../../categories/fun/">Fun<span>1</span></a></li>
+<li><a href="../../categories/utilities/">Utilities<span>1</span></a></li>
+</ul>
+<div class="themes" role="group" aria-label="Theme" hidden>
+<button type="button" data-choose="auto" aria-pressed="true">Auto</button>
+<button type="button" data-choose="light" aria-pressed="false">Light</button>
+<button type="button" data-choose="dark" aria-pressed="false">Dark</button>
+</div>
+</div></nav>
 <main>
-<a class="home" href="https://github.com/deckly-app/Deckly#install"><img src="../../buttons/deckly.svg" width="28" height="28" alt="">Deckly Marketplace</a>
-<div class="card">
-<div class="about">
+<a class="back" href="../.././">Back to all plugins</a>
+<img class="banner" src="../../media/ad5169448011cef591b35058e690035a4385d9e7c4c4e78ca78bc282a344ac67.png" width="1600" height="560" alt="Weather on the keys">
 <div class="head">
-<img src="../../media/403c5651beaa6c2072b022c629916cdb98d4943f120539e8d2fc880991b3cb7b.png" width="64" height="64" alt="">
-<div>
+<img class="icon" src="../../media/403c5651beaa6c2072b022c629916cdb98d4943f120539e8d2fc880991b3cb7b.png" width="84" height="84" alt="">
+<div class="who">
 <h1>Weather</h1>
-<p class="by">Deckly plugin by Deckly</p>
+<p><span class="badge deckly">Deckly</span> by Deckly, version 0.0.4</p>
 </div>
-</div>
-<p class="sentence">Weather for any place in the world on your keys: temperature, forecast, rain, wind, humidity, sunrise and sunset.</p>
+<div class="open">
 <div class="buttons">
-<a class="button main" href="deckly://install/com.deckly.weather">Open in Deckly</a>
+<a class="button main" id="open" href="deckly://install/com.deckly.weather">Open in Deckly</a>
 <a class="button" href="https://github.com/deckly-app/Deckly#install">Get Deckly</a>
 </div>
-<p class="small">Needs Deckly 0.0.7 or newer. Deckly shows the plugin, and nothing is installed until you press Install there.</p>
+<p class="needs">Needs Deckly 0.0.7 or newer. You press Install there.</p>
+<p class="hint" id="hint" role="status"></p>
 </div>
-<img class="picture" src="../../media/ad5169448011cef591b35058e690035a4385d9e7c4c4e78ca78bc282a344ac67.png" width="1600" height="560" alt="Weather on the keys">
 </div>
+<div class="columns">
+<div class="text">
+<p>Seven actions: Current Weather, Forecast, Temperature, Rain Probability, Wind, Humidity, and Sunrise &amp; Sunset. Choose a city or coordinates, the units and one of three layouts for all keys or for each one.</p>
+<p>No account is needed. The last forecast stays on the keys while you are offline, with its age.</p>
+<p>Values are forecasts by weather models, not measurements. Free access to Open-Meteo is for non-commercial use and has limits; you can enter the key of your own subscription.</p>
+<p>Tested with simulated keys. Not yet tried on a device.</p>
+<p>Weather data by Open-Meteo.com and place names by GeoNames, both under CC BY 4.0. Neither made or endorsed this plugin.</p>
+<h2>Screenshots</h2>
+<div class="shots">
+<a href="../../media/102f07d46d5064079cf14036471e5c94251bd90f4e9e457503d035ef046f8a1f.png"><img class="shot" src="../../media/102f07d46d5064079cf14036471e5c94251bd90f4e9e457503d035ef046f8a1f.png" width="1920" height="1080" alt="Screenshot 1 of Weather"></a>
+</div>
+<h2>7 actions for your keys</h2>
+<ul class="actions">
+<li>Current Weather</li>
+<li>Forecast</li>
+<li>Temperature</li>
+<li>Rain Probability</li>
+<li>Wind</li>
+<li>Humidity</li>
+<li>Sunrise &amp; Sunset</li>
+</ul>
+<h2>What's new in 0.0.4</h2>
+<p>The city search is back: type a city in the settings and pick it from the results. Advanced settings, units and credits start closed.</p>
 <details>
 <summary>The button for your README</summary>
-<code>[![Install in Deckly](https://deckly-app.github.io/marketplace/buttons/install-in-deckly.svg)](https://deckly-app.github.io/marketplace/plugins/com.deckly.weather/)</code>
+<code>[![Install in Deckly](https://deckly-app.github.io/marketplace/buttons/install-in-deckly.svg)](https://deckly-app.github.io/marketplace/install/com.deckly.weather/)</code>
 </details>
+</div>
+<aside>
+<p class="trust"><b>Made by the Deckly project</b> It runs with all the rights of your user account, like every plugin.</p>
+<h2>Declared access</h2>
+<ul><li>Network: api.open-meteo.com, geocoding-api.open-meteo.com<small>Loads the forecasts for the places on your keys and finds cities by name.</small></li><li>Network: customer-api.open-meteo.com, customer-geocoding-api.open-meteo.com<small>The same, only when you enter the key of your own Open-Meteo subscription.</small></li><li>Files: com.deckly.weather/forecasts.json in your cache folder<small>Keeps the last forecasts, so that keys show something without a connection.</small></li></ul>
+<h2>Costs</h2>
+<ul><li>Open-Meteo subscription, optional: only for commercial use or more requests</li></ul>
+<h2>Works on</h2>
+<ul><li>Windows, x86-64</li><li>macOS, Apple silicon</li><li>Linux, x86-64</li></ul>
+<h2>License</h2>
+<p>MIT</p>
+<h2>Source code</h2>
+<p><a href="https://github.com/deckly-app/weather">github.com/deckly-app/weather</a></p>
+<h2>Support</h2>
+<p><a href="https://github.com/deckly-app/weather/issues">github.com/deckly-app/weather/issues</a></p>
+</aside>
+</div>
+<footer>Deckly is an unofficial, open-source app. It is not made or supported by Elgato. <a href="https://github.com/deckly-app/Deckly#install">Get Deckly</a> <a href="https://deckly-app.github.io/Deckly/">Make a plugin</a> <a href="https://github.com/deckly-app/marketplace/issues/new/choose">Report a plugin</a></footer>
 </main>
+</div>
 </body>
 </html>
