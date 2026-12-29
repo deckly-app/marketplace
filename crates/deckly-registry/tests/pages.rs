@@ -100,9 +100,9 @@ fn every_link_and_picture_of_the_site_is_there() {
             continue;
         }
         let html = fs::read_to_string(&file).unwrap();
-        // Nothing runs but the site's own script, and nothing is loaded from
+        // Nothing runs but the site's own two scripts, and nothing is loaded from
         // another site.
-        assert_eq!(html.matches("<script").count(), 1);
+        assert_eq!(html.matches("<script").count(), 2);
         assert!(!html.contains("javascript:") && !html.contains(" style="));
         let sources = addresses(&html, "src");
         for source in &sources {
